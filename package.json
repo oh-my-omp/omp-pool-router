@@ -1,0 +1,64 @@
+{
+	"name": "omp-pool-router",
+	"version": "0.1.0",
+	"description": "Channel-agnostic dynamic model pool router for omp with leaderboard auto-tiering, parallel startup tool-call probing, fast-track unblocking, latency/error metrics, and global auto-blacklist.",
+	"type": "module",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/oh-my-omp/omp-pool-router.git"
+	},
+	"homepage": "https://github.com/oh-my-omp/omp-pool-router#readme",
+	"bugs": {
+		"url": "https://github.com/oh-my-omp/omp-pool-router/issues"
+	},
+	"private": true,
+	"keywords": [
+		"omp",
+		"omp-extension",
+		"model-router",
+		"pool-router",
+		"leaderboard"
+	],
+	"scripts": {
+		"check": "biome check . && tsc --noEmit",
+		"format": "biome check --write .",
+		"test": "bun test"
+	},
+	"files": [
+		"index.ts",
+		"src",
+		"omomp-shared",
+		"README.md",
+		"README.zh-CN.md",
+		"CHANGELOG.md"
+	],
+	"omp": {
+		"extensions": [
+			"./index.ts"
+		],
+		"settings": {
+			"modelsPath": {
+				"type": "string",
+				"default": "",
+				"description": "Optional override path to models.yml; empty uses omp's native ~/.omp/agent/models.yml"
+			}
+		}
+	},
+	"omomp": {
+		"changelog": "CHANGELOG.md"
+	},
+	"peerDependencies": {
+		"@oh-my-pi/pi-ai": "*",
+		"@oh-my-pi/pi-coding-agent": "*",
+		"@oh-my-pi/pi-utils": "*"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "latest",
+		"@oh-my-pi/pi-ai": "latest",
+		"@oh-my-pi/pi-coding-agent": "latest",
+		"@oh-my-pi/pi-utils": "latest",
+		"@types/bun": "latest",
+		"typescript": "latest"
+	}
+}
