@@ -1,0 +1,147 @@
+import { describe, expect, test } from "bun:test";
+import { parseModelsYamlForPoolRouter } from "../src/config.ts";
+import { assignModelPools, resolveEffectiveEffort } from "../src/tiering.ts";
+import { type DiscoveredModelHint, type RankEntry, toPiEffort } from "../src/types.ts";
+
+describe("assignModelPools", () => {
+	const yaml = `
+providers:
+  gw:
+    baseUrl: https://gw.example/v1
+    api: openai-completions
+    apiKey: sk-1
+    discovery:
+      type: proxy
+    poolRouter:
+      provider: gw-auto
+      pools:
+        high:
+          id: high
+          minScore: 35
+          defaultEffort: high
+          include: ["vip-unranked"]
+          exclude: ["grok-excluded"]
+          effortOverrides:
+            grok-4.7: medium
+        low:
+          id: low
+          minScore: 15
+          defaultEffort: low
+          include: ["fast-custom"]
+          effortOverrides:
+            nemotron-3: "off"
+`;
+	const pool = parseModelsYamlForPoolRouter(yaml).pools[0]!;
+
+	const ranks: RankEntry[] = [
+		{ slug: "gpt-6-2-astra", name: "GPT 6.2 Astra (High)", suffix: "High", intelligenceIndex: 60.29, scores: {} },
+		{ slug: "grok-4-7", name: "Grok 4.7 (High)", suffix: "High", intelligenceIndex: 35.18, scores: {} },
+		{ slug: "grok-4-7", name: "Grok 4.7 (Medium)", suffix: "Medium", intelligenceIndex: 34.0, scores: {} },
+		{ slug: "grok-excluded", name: "Grok Excluded", intelligenceIndex: 55.0, scores: {} },
+		{ slug: "nemotron-3", name: "Nemotron 3", intelligenceIndex: 22.0, scores: {} },
+		{ slug: "tiny-weak", name: "Tiny Weak", intelligenceIndex: 8.5, scores: {} },
+	];
+
+	const discovered: DiscoveredModelHint[] = [
+		{ id: "gpt-6.2-astra" },
+		{ id: "grok-4.7" },
+		{ id: "grok-excluded" },
+		{ id: "nemotron-3" },
+		{ id: "tiny-weak" },
+		{ id: "whisper-large-v3" },
+		{ id: "vip-unranked" },
+		{ id: "fast-custom" },
+	];
+
+	test("places ranked models strictly by threshold, ignores unranked/below-threshold, and honors manual include/exclude", () => {
+		const assigned = assignModelPools(pool, discovered, ranks);
+		const highIds = assigned.high.map((c) => c.modelId);
+		const lowIds = assigned.low.map((c) => c.modelId);
+
+		expect(highIds).toEqual(["gpt-6.2-astra", "grok-4.7", "vip-unranked"]);
+		expect(lowIds).toEqual(["nemotron-3", "fast-custom"]);
+
+		expect(highIds).not.toContain("grok-excluded");
+		expect(highIds).not.toContain("whisper-large-v3");
+		expect(lowIds).not.toContain("whisper-large-v3");
+		expect(lowIds).not.toContain("tiny-weak");
+
+		const astra = assigned.high.find((c) => c.modelId === "gpt-6.2-astra")!;
+		expect(astra.score).toBe(60.29);
+		expect(astra.configuredEffort).toBe("high");
+		expect(astra.hasEffortOverride).toBe(false);
+		expect(astra.rankPosition).toBe(1);
+
+		const grok = assigned.high.find((c) => c.modelId === "grok-4.7")!;
+		expect(grok.configuredEffort).toBe("medium");
+		expect(grok.hasEffortOverride).toBe(true);
+
+		const vip = assigned.high.find((c) => c.modelId === "vip-unranked")!;
+		expect(vip.source).toBe("manual");
+		expect(vip.score).toBeNull();
+
+		const nem = assigned.low.find((c) => c.modelId === "nemotron-3")!;
+		expect(nem.configuredEffort).toBe("off");
+		expect(nem.hasEffortOverride).toBe(true);
+	});
+
+	test("keeps pools independent: no model appears in low just because high threshold is higher", () => {
+		const assigned = assignModelPools(pool, [{ id: "whisper-large-v3" }, { id: "tiny-weak" }], ranks);
+		expect(assigned.high).toHaveLength(0);
+		expect(assigned.low).toHaveLength(0);
+	});
+});
+
+describe("resolveEffectiveEffort", () => {
+	test("applies per-model override > caller explicit effort > pool defaultEffort", () => {
+		expect(
+			resolveEffectiveEffort({
+				configuredEffort: "medium",
+				hasEffortOverride: true,
+				callerReasoning: toPiEffort("high"),
+				callerDisableReasoning: false,
+				modelSupportsReasoning: true,
+			}),
+		).toEqual({ reasoning: toPiEffort("medium"), disableReasoning: false });
+
+		expect(
+			resolveEffectiveEffort({
+				configuredEffort: "off",
+				hasEffortOverride: true,
+				callerReasoning: toPiEffort("high"),
+				callerDisableReasoning: false,
+				modelSupportsReasoning: true,
+			}),
+		).toEqual({ reasoning: undefined, disableReasoning: true });
+
+		expect(
+			resolveEffectiveEffort({
+				configuredEffort: "high",
+				hasEffortOverride: false,
+				callerReasoning: toPiEffort("low"),
+				callerDisableReasoning: false,
+				modelSupportsReasoning: true,
+			}),
+		).toEqual({ reasoning: toPiEffort("low"), disableReasoning: false });
+
+		expect(
+			resolveEffectiveEffort({
+				configuredEffort: "high",
+				hasEffortOverride: false,
+				callerReasoning: undefined,
+				callerDisableReasoning: false,
+				modelSupportsReasoning: true,
+			}),
+		).toEqual({ reasoning: toPiEffort("high"), disableReasoning: false });
+
+		expect(
+			resolveEffectiveEffort({
+				configuredEffort: "high",
+				hasEffortOverride: false,
+				callerReasoning: toPiEffort("high"),
+				callerDisableReasoning: false,
+				modelSupportsReasoning: false,
+			}),
+		).toEqual({ reasoning: undefined, disableReasoning: false });
+	});
+});
