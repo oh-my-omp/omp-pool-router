@@ -16,7 +16,7 @@ function makeModel(id: string): Model<Api> {
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		contextWindow: 128000,
 		maxTokens: 16384,
-		compat: {} as unknown as Model<Api>["compat"],
+		compat: undefined,
 		identity: { class: "unknown", family: "", revision: "" },
 	};
 }
