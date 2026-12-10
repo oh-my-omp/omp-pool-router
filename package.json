@@ -21,7 +21,9 @@
 		"leaderboard"
 	],
 	"scripts": {
-		"check": "biome check . && tsc --noEmit",
+		"typecheck": "tsc --noEmit",
+		"lint": "biome check .",
+		"check": "bun run lint && bun run typecheck",
 		"format": "biome check --write .",
 		"test": "bun test"
 	},
