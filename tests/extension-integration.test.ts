@@ -3,10 +3,14 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { type Api, type AssistantMessage, createAssistantMessageEventStream, type Model } from "@oh-my-pi/pi-ai";
-import type { ExtensionAPI, ProviderConfig } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionUIContext, ProviderConfig } from "@oh-my-pi/pi-coding-agent";
+import { createNoOpUIContext } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/noop-ui-context";
+import { logger } from "@oh-my-pi/pi-utils";
 import { createPoolRouterExtension, resetProcessRuntimeForTests } from "../index.ts";
-import { formatPoolStatus, handlePoolRouterCommand } from "../src/command.ts";
+import { stubExtensionApi, stubExtensionContext, UnstubbedHostMember } from "../omomp-shared/host-stub.ts";
 import type { DiscoveredModelHint, RankEntry } from "../src/types.ts";
+
+type CommandHandler = Parameters<ExtensionAPI["registerCommand"]>[1]["handler"];
 
 const tempDirs: string[] = [];
 
@@ -17,6 +21,24 @@ afterEach(() => {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+function commandContext(notifications: string[]): ExtensionCommandContext {
+	const ui: ExtensionUIContext = {
+		...createNoOpUIContext(() => false),
+		notify: (message) => {
+			notifications.push(message);
+		},
+	};
+	const unstubbed = (member: string) => () => Promise.reject(new UnstubbedHostMember("ExtensionCommandContext", member));
+	return Object.assign(stubExtensionContext({ ui }), {
+		waitForIdle: unstubbed("waitForIdle"),
+		newSession: unstubbed("newSession"),
+		branch: unstubbed("branch"),
+		navigateTree: unstubbed("navigateTree"),
+		switchSession: unstubbed("switchSession"),
+		reload: unstubbed("reload"),
+	});
+}
 
 function makeToolCallMessage(model: Model<Api>): AssistantMessage {
 	return {
@@ -102,55 +124,47 @@ providers:
 		});
 
 		const registered: Array<{ name: string; config: ProviderConfig }> = [];
-		const commands: Array<{ name: string; handler: (args: string, ctx: unknown) => Promise<void> | void }> = [];
+		const commands = new Map<string, CommandHandler>();
 
-		const mockPi = {
-			registerProvider: (name: string, config: ProviderConfig) => {
+		const pi = stubExtensionApi({
+			registerProvider: (name, config) => {
 				registered.push({ name, config });
 			},
-			unregisterProvider: () => {},
-			registerCommand: (name: string, opts: { handler: (args: string, ctx: unknown) => Promise<void> | void }) => {
-				commands.push({ name, handler: opts.handler });
+			registerCommand: (name, options) => {
+				commands.set(name, options.handler);
 			},
 			on: () => {},
-			logger: { info: () => {}, warn: () => {}, debug: () => {}, error: () => {} },
-		} as unknown as ExtensionAPI;
+			logger: { ...logger, info: () => {}, warn: () => {}, debug: () => {} },
+		});
 
-		factory(mockPi);
-		factory(mockPi);
+		factory(pi);
+		factory(pi);
 
 		expect(registered.length).toBe(2);
 		expect(registered[0]!.name).toBe("acme");
 		expect(registered[0]!.config.models?.map((m) => m.id)).toEqual(["high", "low"]);
 		expect(registered[0]!.config.api).toBe("omp-pool-router");
 		expect(typeof registered[0]!.config.streamSimple).toBe("function");
-		expect(commands.some((c) => c.name === "pool-router")).toBe(true);
+		const cmd = commands.get("pool-router");
+		if (cmd === undefined) throw new Error("pool-router command was not registered");
 
 		await new Promise((r) => setTimeout(r, 80));
 		expect(probeCount).toBe(2);
 
 		const notifications: string[] = [];
-		const mockCtx = {
-			ui: {
-				notify: (msg: string) => notifications.push(msg),
-			},
-		};
+		const ctx = commandContext(notifications);
 
-		const cmd = commands.find((c) => c.name === "pool-router")!;
-		await cmd.handler("status", mockCtx);
+		await cmd("status", ctx);
 		expect(notifications[0]).toContain("acme");
 		expect(notifications[0]).toContain("gpt-6.2-astra");
 		expect(notifications[0]).toContain("glm-4.7-flash");
 
-		await cmd.handler("ban acme gpt-6.2-astra", mockCtx);
-		await cmd.handler("blacklist", mockCtx);
+		await cmd("ban acme gpt-6.2-astra", ctx);
+		await cmd("blacklist", ctx);
 		expect(notifications.at(-1)).toContain("gpt-6.2-astra");
 
-		await cmd.handler("unban acme gpt-6.2-astra", mockCtx);
-		await cmd.handler("blacklist", mockCtx);
+		await cmd("unban acme gpt-6.2-astra", ctx);
+		await cmd("blacklist", ctx);
 		expect(notifications.at(-1)).not.toContain("gpt-6.2-astra");
-
-		expect(typeof formatPoolStatus).toBe("function");
-		expect(typeof handlePoolRouterCommand).toBe("function");
 	});
 });
