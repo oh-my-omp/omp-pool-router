@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { buildConcreteModel, parseModelsYamlForPoolRouter, resolveConfigValue, resolveModelConfig } from "../src/config.ts";
+import { toPiEffort } from "../src/types.ts";
 
 describe("parseModelsYamlForPoolRouter", () => {
 	test("extracts providers with poolRouter block and ignores normal providers", () => {
@@ -191,6 +192,40 @@ providers:
 		expect(concrete.baseUrl).toBe("https://gw.example/v1");
 		expect(concrete.headers).toEqual({ "X-Base": "1" });
 		expect(concrete.contextWindow).toBe(1050000);
+	});
+
+	test("carries a models.yml thinking override onto the routed model and drops one whose mode omp does not know", () => {
+		const yaml = `
+providers:
+  gw:
+    baseUrl: https://gw.example/v1
+    api: openai-completions
+    modelOverrides:
+      grok-4.7:
+        thinking:
+          mode: effort
+          efforts: [low, High, off, turbo, xhigh]
+          defaultLevel: high
+          effortMap:
+            low: minimal-wire
+            turbo: ignored
+          requiresEffort: true
+      glm-4.7-flash:
+        thinking:
+          mode: telepathy
+          efforts: [low]
+    poolRouter:
+      provider: gw-auto
+`;
+		const pool = parseModelsYamlForPoolRouter(yaml).pools[0]!;
+		expect(buildConcreteModel(pool, { id: "grok-4.7" }).thinking).toEqual({
+			mode: "effort",
+			efforts: [toPiEffort("low"), toPiEffort("high"), toPiEffort("xhigh")],
+			defaultLevel: toPiEffort("high"),
+			effortMap: { low: "minimal-wire" },
+			requiresEffort: true,
+		});
+		expect(buildConcreteModel(pool, { id: "glm-4.7-flash" }).thinking).toBeUndefined();
 	});
 });
 

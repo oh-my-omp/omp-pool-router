@@ -2,14 +2,13 @@ import { execSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Api, Model } from "@oh-my-pi/pi-ai";
+import type { Api, Effort, Model } from "@oh-my-pi/pi-ai";
 import { YAML } from "bun";
 import {
 	type BlacklistConfig,
 	type DiscoveredModelHint,
 	type DiscoveryConfig,
 	type DiscoveryType,
-	type EffortName,
 	type EffortSetting,
 	type FastTrackConfig,
 	type ModelOverrideConfig,
@@ -32,6 +31,15 @@ const EFFORT_BY_NAME: Readonly<Record<string, EffortSetting>> = {
 	high: "high",
 	xhigh: "xhigh",
 	max: "max",
+};
+type ThinkingConfig = NonNullable<Model<Api>["thinking"]>;
+type ThinkingMode = ThinkingConfig["mode"];
+const THINKING_MODES: { readonly [Mode in ThinkingMode]: Mode } = {
+	effort: "effort",
+	budget: "budget",
+	"google-level": "google-level",
+	"anthropic-adaptive": "anthropic-adaptive",
+	"anthropic-budget-effort": "anthropic-budget-effort",
 };
 const VALID_DISCOVERY_TYPES: ReadonlySet<string> = new Set([
 	"ollama",
@@ -109,20 +117,39 @@ function parseInputModalities(value: unknown): readonly ("text" | "image")[] | u
 	return filtered.length > 0 ? filtered : undefined;
 }
 
-function parseThinkingConfig(raw: unknown): Model<Api>["thinking"] | undefined {
-	if (!isRecord(raw) || typeof raw.mode !== "string") return undefined;
-	const rawEfforts = Array.isArray(raw.efforts) ? raw.efforts : [];
-	const efforts = rawEfforts
-		.map((item) => (typeof item === "string" ? EFFORT_BY_NAME[item.trim().toLowerCase()] : undefined))
-		.filter((item): item is EffortName => item !== undefined && item !== "off")
-		.map(toPiEffort);
-	if (efforts.length === 0) return undefined;
-	// SAFETY: validated mode string and Effort array shape matches Model["thinking"]
+function asThinkingMode(value: unknown): ThinkingMode | undefined {
+	const name = asString(value);
+	return Object.values(THINKING_MODES).find((mode) => mode === name);
+}
+
+function asPiEffort(value: unknown): Effort | undefined {
+	const effort = asEffort(value);
+	return effort === undefined || effort === "off" ? undefined : toPiEffort(effort);
+}
+
+function parseEffortWireMap(value: unknown): Partial<Record<Effort, string>> | undefined {
+	if (!isRecord(value)) return undefined;
+	const map: Partial<Record<Effort, string>> = {};
+	for (const [name, wire] of Object.entries(value)) {
+		const effort = asPiEffort(name);
+		if (effort !== undefined && typeof wire === "string") map[effort] = wire;
+	}
+	return Object.keys(map).length > 0 ? map : undefined;
+}
+
+function parseThinkingConfig(raw: unknown): ThinkingConfig | undefined {
+	if (!isRecord(raw)) return undefined;
+	const mode = asThinkingMode(raw.mode);
+	const efforts = (Array.isArray(raw.efforts) ? raw.efforts : []).map(asPiEffort).filter((effort) => effort !== undefined);
+	if (mode === undefined || efforts.length === 0) return undefined;
 	return {
-		...raw,
-		mode: raw.mode,
+		mode,
 		efforts,
-	} as unknown as Model<Api>["thinking"];
+		defaultLevel: asPiEffort(raw.defaultLevel),
+		effortMap: parseEffortWireMap(raw.effortMap),
+		supportsDisplay: asBoolean(raw.supportsDisplay),
+		requiresEffort: asBoolean(raw.requiresEffort),
+	};
 }
 
 function parseModelOverride(raw: unknown): ModelOverrideConfig {
@@ -464,7 +491,7 @@ function buildResolvedCompat(api: Api, overrides: Readonly<Record<string, unknow
 					uncachedInstructions: false,
 					retryWithoutStrictOnGrammarError: false,
 				};
-	// SAFETY: default per-API compat base merged with user models.yml compat overrides provides non-null CompatOf<Api>
+	// SAFETY: anthropic-messages gets the Anthropic base and every other api the OpenAI chat-completions base; models.yml compat overrides merge over it as authored, unvalidated
 	return { ...base, ...(overrides ?? {}) } as unknown as Model<Api>["compat"];
 }
 
