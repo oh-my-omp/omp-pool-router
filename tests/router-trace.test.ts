@@ -7,7 +7,7 @@ import type { Api, AssistantMessage, Model } from "@oh-my-pi/pi-ai";
 import type { ExtensionFactory, ProviderConfig } from "@oh-my-pi/pi-coding-agent";
 import { ExtensionRuntime, loadExtensionFromFactory } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
-import { createPoolRouterExtension, POOL_ROUTER_API, resetProcessRuntimeForTests } from "../index.ts";
+import { createPoolRouterExtension, POOL_ROUTER_API, type PoolRouterExtensionOverrides, resetProcessRuntimeForTests } from "../index.ts";
 import { fetchArtificialAnalysisRanks } from "../src/ranking.ts";
 
 type ProbeReply = { readonly kind: "tool-call"; readonly delayMs: number } | { readonly kind: "hang" };
@@ -325,19 +325,82 @@ function assertBlacklistIsolation(trace: readonly WireCall[], policy: BlacklistP
 	}
 }
 
+type Real = { readonly kind: "real" };
+type StandIn<T> = { readonly kind: "stand-in"; readonly stand: T; readonly drift: readonly string[]; readonly backstop: string };
+type TraceBoundaries = {
+	readonly [Port in keyof PoolRouterExtensionOverrides]-?:
+		| Real
+		| StandIn<(upstream: ScriptedUpstream) => NonNullable<PoolRouterExtensionOverrides[Port]>>;
+} & {
+	readonly provider: StandIn<() => ScriptedUpstream>;
+	readonly host: StandIn<{ readonly activate: typeof activate; readonly ask: typeof ask }>;
+	readonly clock: StandIn<typeof setSystemTime>;
+};
+
+const TRACE_BOUNDARIES = {
+	modelsPath: { kind: "real" },
+	stateDir: { kind: "real" },
+	env: { kind: "real" },
+	streamFn: { kind: "real" },
+	discoverModels: { kind: "real" },
+	fetchRanks: {
+		kind: "stand-in",
+		stand: (upstream) => (config) => fetchArtificialAnalysisRanks(config, { fetchImpl: upstream.leaderboardFetch }),
+		drift: [
+			"the Artificial Analysis v2 API itself: its response schema, x-api-key authentication, quota and rate limits",
+			"the HTML leaderboard fallback, which runs only when no API key is set or the API returns no models",
+			"how real leaderboard slugs line up with the model ids a real pool provider lists",
+		],
+		backstop:
+			"tests/ranking.test.ts parses captured API and HTML payload shapes; `/pool-router refresh-ranks` against artificialanalysis.ai in a real omp session before a release",
+	},
+	provider: {
+		kind: "stand-in",
+		stand: () => new ScriptedUpstream(),
+		drift: [
+			"real provider failures: 429 with Retry-After, 401, 5xx and dropped connections; the trace scripts only an HTTP 422 and a probe that hangs until aborted",
+			"an error after content has streamed, which the router forwards without trying the next model; every scripted failure comes before the first chunk",
+			"how a real model answers the ping probe: text instead of the tool call, malformed arguments, reasoning chunks, a slow first token",
+			"the openai-responses and anthropic-messages wires that modelRules and supported_endpoints route models to; every traced model speaks openai-completions",
+			"the provider's model list beyond a flat data array: pagination, the models envelope, per-model api and supported_endpoints",
+		],
+		backstop:
+			"no automated suite reaches a real pool provider; route a real omp session through a configured pool (omp-maintenance e2e) before a release",
+	},
+	host: {
+		kind: "stand-in",
+		stand: { activate, ask },
+		drift: [
+			"how AgentSession turns the queued provider registration into models and calls streamSimple: the trace calls it with a hand-built placeholder model and no sessionId, reasoning, signal or images, so sticky routing, the caller's effort and image filtering are not traced",
+			"session_start, session_switch, agent_start and turn_start never fire, so the plugin-settings modelsPath and the status line are not traced",
+			"how omp starts a subagent: the trace loads the factory a second time in the same module instance, which is what lets the module-level runtime be shared",
+		],
+		backstop:
+			"tests/host-internals.test.ts loads the extension through the real host loader and probes the host members it calls; a real omp session with a subagent on a pool placeholder model (omp-maintenance e2e) before a release",
+	},
+	clock: {
+		kind: "stand-in",
+		stand: setSystemTime,
+		drift: [
+			"real elapsed time: the cooldown lapses by moving Date.now seven hours inside one process, never across an omp restart that reopens state.db or a machine that slept",
+		],
+		backstop: "tests/state-store.test.ts derives expiry, half-open and escalation from explicit timestamps",
+	},
+} satisfies TraceBoundaries;
+
 const upstreams: ScriptedUpstream[] = [];
 const tempDirs: string[] = [];
 
 afterEach(async () => {
 	await Promise.all(upstreams.map((upstream) => upstream.drained()));
-	setSystemTime();
+	TRACE_BOUNDARIES.clock.stand();
 	resetProcessRuntimeForTests();
 	for (const upstream of upstreams.splice(0)) upstream.stop();
 	for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
 function createRig(behaviours: Readonly<Record<string, Behaviour>>, fastTrackMs = FAST_TRACK_MS): Rig {
-	const upstream = new ScriptedUpstream();
+	const upstream = TRACE_BOUNDARIES.provider.stand();
 	upstreams.push(upstream);
 	for (const [model, behaviour] of Object.entries(behaviours)) upstream.behaviours.set(model, behaviour);
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-pool-router-trace-"));
@@ -384,7 +447,7 @@ providers:
 	const factory = createPoolRouterExtension({
 		modelsPath,
 		stateDir,
-		fetchRanks: (config) => fetchArtificialAnalysisRanks(config, { fetchImpl: upstream.leaderboardFetch }),
+		fetchRanks: TRACE_BOUNDARIES.fetchRanks.stand(upstream),
 	});
 	return { upstream, dir, stateDir, factory };
 }
@@ -454,7 +517,7 @@ async function blacklistScenario(
 	replies.push(await ask(sub, "high", "c3"));
 	rig.upstream.behaviours.set("astra", HEALTHY);
 	rig.upstream.behaviours.set("orion", HEALTHY);
-	setSystemTime(new Date(Date.now() + 7 * HOUR_MS));
+	TRACE_BOUNDARIES.clock.stand(new Date(Date.now() + 7 * HOUR_MS));
 	replies.push(await ask(sub, "high", "c4"));
 	return { trace: rig.upstream.trace(), replies };
 }
