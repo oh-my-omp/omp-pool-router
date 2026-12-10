@@ -20,12 +20,11 @@ export interface ProbeModelOptions {
 const PING_TOOL: Tool = {
 	name: "ping",
 	description: "Connectivity check tool. Call immediately with empty arguments.",
-	// SAFETY: minimal JSON Schema object matches Tool["parameters"] without extra runtime schema imports
 	parameters: {
 		type: "object",
 		properties: {},
 		additionalProperties: false,
-	} as unknown as Tool["parameters"],
+	},
 };
 
 function buildProbeContext(): Context {
