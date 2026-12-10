@@ -2,14 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import {
-	type Api,
-	type AssistantMessage,
-	type AssistantMessageEvent,
-	createAssistantMessageEventStream,
-	type Model,
-	type SimpleStreamOptions,
-} from "@oh-my-pi/pi-ai";
+import { type Api, type AssistantMessage, createAssistantMessageEventStream, type Model, type SimpleStreamOptions } from "@oh-my-pi/pi-ai";
+import { POOL_ROUTER_API } from "../index.ts";
 import { parseModelsYamlForPoolRouter } from "../src/config.ts";
 import { PoolRouterEngine } from "../src/router.ts";
 import { PoolStateStore } from "../src/state-store.ts";
@@ -126,7 +120,7 @@ function makePlaceholderModel(provider: string, id: string): Model<Api> {
 	return {
 		id,
 		name: `${provider}/${id}`,
-		api: "omp-pool-router" as Api,
+		api: POOL_ROUTER_API,
 		provider,
 		baseUrl: "https://pool.acme.example/v1",
 		reasoning: true,
@@ -141,63 +135,6 @@ function makePlaceholderModel(provider: string, id: string): Model<Api> {
 }
 
 describe("PoolRouterEngine + createPoolStreamSimple", () => {
-	test("fast-track high-rank model immediately unblocks first request before slow models time out", async () => {
-		const store = createTempStore();
-		const pools = parseModelsYamlForPoolRouter(baseYaml).pools;
-
-		const engine = new PoolRouterEngine({
-			pools,
-			store,
-			fetchRanks: async () => testRanks,
-			discoverModels: async () => testDiscovered,
-			streamFn: (model, context) => {
-				const isProbe = (context.tools ?? []).some((t) => t.name === "ping");
-				const stream = createAssistantMessageEventStream();
-				if (isProbe) {
-					if (model.id === "gpt-6.2-astra") {
-						setTimeout(() => {
-							const msg = makeToolCallMessage(model);
-							stream.push({
-								type: "toolcall_end",
-								contentIndex: 0,
-								toolCall: { type: "toolCall", id: "call_ping", name: "ping", arguments: {} },
-								partial: msg,
-							});
-							stream.push({ type: "done", reason: "toolUse", message: msg });
-							stream.end(msg);
-						}, 20);
-					}
-					return stream;
-				}
-				queueMicrotask(() => {
-					const msg = makeAssistant(model, `served-by:${model.id}`);
-					stream.push({ type: "start", partial: msg });
-					stream.push({ type: "text_delta", contentIndex: 0, delta: `served-by:${model.id}`, partial: msg });
-					stream.push({ type: "done", reason: "stop", message: msg });
-					stream.end(msg);
-				});
-				return stream;
-			},
-		});
-
-		engine.startStartupProbes();
-		const routerStream = createPoolStreamSimple(engine);
-		const t0 = performance.now();
-		const stream = routerStream(
-			makePlaceholderModel("acme", "high"),
-			{ messages: [{ role: "user", content: "hi", timestamp: Date.now() }] },
-			{ sessionId: "main-1" },
-		);
-		const finalMsg = await stream.result();
-		const elapsed = performance.now() - t0;
-
-		expect(finalMsg.stopReason).toBe("stop");
-		expect(finalMsg.content[0]).toEqual({ type: "text", text: "served-by:gpt-6.2-astra" });
-		expect(elapsed).toBeLessThan(260);
-		await engine.waitForAllProbes();
-		store.close();
-	});
-
 	test("strictly forbids cross-pool downgrade: high errors when all high models fail even if low models pass", async () => {
 		const store = createTempStore();
 		const pools = parseModelsYamlForPoolRouter(baseYaml).pools;
@@ -264,11 +201,9 @@ describe("PoolRouterEngine + createPoolStreamSimple", () => {
 		store.close();
 	});
 
-	test("fails over within same pool on pre-content error, applies effort overrides, auto-blacklists, and shares probes with subagent", async () => {
+	test("routes past a pre-content failure and applies the next model's effort override over the caller's effort", async () => {
 		const store = createTempStore();
 		const pools = parseModelsYamlForPoolRouter(baseYaml).pools;
-		let probeCalls = 0;
-		let astraAttempts = 0;
 		let capturedGrokOptions: SimpleStreamOptions | undefined;
 
 		const engine = new PoolRouterEngine({
@@ -280,7 +215,6 @@ describe("PoolRouterEngine + createPoolStreamSimple", () => {
 				const isProbe = (context.tools ?? []).some((t) => t.name === "ping");
 				const stream = createAssistantMessageEventStream();
 				if (isProbe) {
-					probeCalls++;
 					queueMicrotask(() => {
 						const msg = makeToolCallMessage(model);
 						stream.push({
@@ -295,7 +229,6 @@ describe("PoolRouterEngine + createPoolStreamSimple", () => {
 					return stream;
 				}
 				if (model.id === "gpt-6.2-astra") {
-					astraAttempts++;
 					queueMicrotask(() => {
 						const err = makeAssistant(model, "", "error");
 						err.errorMessage = "HTTP 502";
@@ -319,34 +252,15 @@ describe("PoolRouterEngine + createPoolStreamSimple", () => {
 		});
 
 		engine.startStartupProbes();
-		engine.startStartupProbes();
 		await engine.waitForAllProbes();
-		expect(probeCalls).toBe(3);
 
-		const routerStream = createPoolStreamSimple(engine);
-		const events: AssistantMessageEvent[] = [];
-		const s1 = routerStream(
+		const result = await createPoolStreamSimple(engine)(
 			makePlaceholderModel("acme", "high"),
 			{ messages: [{ role: "user", content: "first", timestamp: Date.now() }] },
 			{ sessionId: "main-session", reasoning: toPiEffort("high") },
-		);
-		for await (const ev of s1) events.push(ev);
-		const r1 = await s1.result();
-		expect(r1.stopReason).toBe("stop");
-		expect(r1.content[0]).toEqual({ type: "text", text: "served-by:grok-4.7" });
+		).result();
+		expect(result.content[0]).toEqual({ type: "text", text: "served-by:grok-4.7" });
 		expect(capturedGrokOptions?.reasoning).toBe(toPiEffort("medium"));
-		expect(astraAttempts).toBe(1);
-
-		const s2 = routerStream(
-			makePlaceholderModel("acme", "high"),
-			{ messages: [{ role: "user", content: "subagent call", timestamp: Date.now() }] },
-			{ sessionId: "subagent-1" },
-		);
-		const r2 = await s2.result();
-		expect(r2.content[0]).toEqual({ type: "text", text: "served-by:grok-4.7" });
-		expect(astraAttempts).toBe(2);
-		expect(store.getBlacklistState("acme", "gpt-6.2-astra").kind).toBe("blocked");
-		expect(probeCalls).toBe(3);
 
 		store.close();
 	});

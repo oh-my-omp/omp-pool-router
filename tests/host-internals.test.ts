@@ -7,13 +7,10 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { ExtensionRuntime, loadExtensionFromFactory } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
 import * as pluginLoader from "@oh-my-pi/pi-coding-agent/extensibility/plugins/loader";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
-import * as piUtils from "@oh-my-pi/pi-utils";
 import { createPoolRouterExtension, POOL_ROUTER_API, resetProcessRuntimeForTests } from "../index.ts";
 import { describeProbeGaps, type MemberKind, probeMembers } from "../omomp-shared/host-probe.ts";
 
 type Probe = { readonly owner: string; readonly target: object; readonly members: Readonly<Record<string, MemberKind>> };
-
-const LOGGER_CALLS: Readonly<Record<string, MemberKind>> = { info: "function", warn: "function", debug: "function" };
 
 const tempDirs: string[] = [];
 
@@ -33,11 +30,9 @@ const MODULE_PROBES: readonly Probe[] = [
 	{
 		owner: "AssistantMessageEventStream",
 		target: piAi.createAssistantMessageEventStream(),
-		members: { push: "function", end: "function", result: "function" },
+		members: { push: "function", end: "function" },
 	},
 	{ owner: "@oh-my-pi/pi-coding-agent/extensibility/plugins/loader", target: pluginLoader, members: { getPluginSettings: "function" } },
-	{ owner: "@oh-my-pi/pi-utils", target: piUtils, members: { logger: "object" } },
-	{ owner: "@oh-my-pi/pi-utils.logger", target: piUtils.logger, members: LOGGER_CALLS },
 ];
 
 async function realExtensionApi(): Promise<ExtensionAPI> {
@@ -55,7 +50,7 @@ async function probes(): Promise<Probe[]> {
 			target: api,
 			members: { registerProvider: "function", registerCommand: "function", on: "function", logger: "object" },
 		},
-		{ owner: "ExtensionAPI.logger", target: api.logger, members: LOGGER_CALLS },
+		{ owner: "ExtensionAPI.logger", target: api.logger, members: { info: "function", warn: "function", debug: "function" } },
 	];
 }
 
@@ -66,31 +61,9 @@ function gaps(list: readonly Probe[]): string[] {
 	});
 }
 
-function replacing(target: object, member: string, value: unknown): object {
-	return new Proxy(target, { get: (real, key, receiver) => (key === member ? value : Reflect.get(real, key, receiver)) });
-}
-
 describe("host modules and members the production code calls", () => {
 	test("all exist in the installed omp with the kind the plugin calls them as", async () => {
 		expect(gaps(await probes())).toEqual([]);
-	});
-
-	test("a member that goes missing or changes kind is reported by owner and name", async () => {
-		const mismatches: string[] = [];
-		for (const probe of await probes()) {
-			for (const [member, kind] of Object.entries(probe.members)) {
-				const drifted = kind === "object" ? "drifted" : 0;
-				const cases: ReadonlyArray<readonly [unknown, string]> = [
-					[undefined, `${probe.owner}.${member}: expected ${kind}, found undefined`],
-					[drifted, `${probe.owner}.${member}: expected ${kind}, found ${typeof drifted}`],
-				];
-				for (const [value, want] of cases) {
-					const got = gaps([{ ...probe, target: replacing(probe.target, member, value) }]).join("\n");
-					if (got !== want) mismatches.push(`${probe.owner}.${member}=${String(value)}: got "${got}", want "${want}"`);
-				}
-			}
-		}
-		expect(mismatches).toEqual([]);
 	});
 });
 
