@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-11
+
 ### Added
 
 - Channel-agnostic `models.yml` superset dynamic model pool router (`providers.<name>.poolRouter` and top-level `poolRouter.providers.<name>`) with pattern-based `modelRules` protocol/compat overrides.

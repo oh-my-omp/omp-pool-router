@@ -1,6 +1,6 @@
 {
 	"name": "omp-pool-router",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"description": "Channel-agnostic dynamic model pool router for omp with leaderboard auto-tiering, parallel startup tool-call probing, fast-track unblocking, latency/error metrics, and global auto-blacklist.",
 	"type": "module",
 	"license": "MIT",
