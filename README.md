@@ -2,7 +2,7 @@
 
 Channel-agnostic dynamic model pool router extension for `omp`.
 
-Reads native `~/.omp/agent/models.yml` as a superset without interfering with direct providers, automatically ranks upstream models from Artificial Analysis (`https://artificialanalysis.ai/leaderboards/models`), probes eligible models in parallel with a tool-call hello at startup, blocks the first placeholder request until ready (with high-rank fast-track unblocking), tracks latency/error rates, and maintains a global auto-blacklist with exponential cooldown revival.
+Reads native `~/.omp/agent/models.yml` as a superset without interfering with direct providers, automatically ranks upstream models by the intelligence score omp's model catalog gives them (the Int column of the `/model` picker), probes eligible models in parallel with a tool-call hello at startup, blocks the first placeholder request until ready (with high-rank fast-track unblocking), tracks latency/error rates, and maintains a global auto-blacklist with exponential cooldown revival.
 
 ## Configuration
 
@@ -58,7 +58,6 @@ providers:
 
 - `/pool-router` or `/pool-router status`
 - `/pool-router probe`
-- `/pool-router refresh-ranks`
 - `/pool-router blacklist`
 - `/pool-router ban <provider> <modelId>`
 - `/pool-router unban <provider> <modelId>`

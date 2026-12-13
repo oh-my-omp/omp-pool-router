@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- Pool models are scored by omp's model catalog, the intelligence value the `/model` picker shows in its Int column, instead of the Artificial Analysis leaderboard. Each model has one score, measured at its highest reasoning effort, so `minScore` thresholds and pool order can differ from before.
+- Removed the `poolRouter.ranking` settings (`apiKey`, `metric`, `cacheTtlHours`, `aliases`) and the `/pool-router refresh-ranks` command; `/pool-router probe` reads the current catalog scores.
+
+### Changed
+
+- When the provider's model list omits a model's reasoning flag or context window, the pool takes them from the catalog model the id resolves to.
+
 ## [0.2.0] - 2026-12-11
 
 ### Added
