@@ -1,4 +1,5 @@
 import type { Api, Model } from "@oh-my-pi/pi-ai";
+import { classifyModel } from "@oh-my-pi/pi-catalog/identity";
 
 export function catalogRow(id: string, facts: { readonly int?: number; readonly reasoning?: boolean } = {}): Model<Api> {
 	return {
@@ -14,7 +15,7 @@ export function catalogRow(id: string, facts: { readonly int?: number; readonly 
 		contextWindow: 128000,
 		maxTokens: 16384,
 		compat: undefined,
-		identity: { class: "unknown", family: "", revision: "" },
+		identity: classifyModel("catalog", id, { lenient: true }),
 		...(facts.int !== undefined ? { int: facts.int } : {}),
 	};
 }

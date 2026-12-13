@@ -1,4 +1,6 @@
 import type { Api, Effort, Model } from "@oh-my-pi/pi-ai";
+import { classifyModel } from "@oh-my-pi/pi-catalog/identity";
+import { CatalogMetricsIndex } from "@oh-my-pi/pi-catalog/identity/metrics";
 import { buildModelReferenceIndex, resolveModelReference } from "@oh-my-pi/pi-catalog/identity/reference";
 import { buildConcreteModel } from "./config.ts";
 import {
@@ -23,6 +25,7 @@ export function assignModelPools(
 	env: Readonly<Record<string, string | undefined>> = process.env,
 ): AssignedPools {
 	const references = buildModelReferenceIndex(catalog);
+	const metrics = new CatalogMetricsIndex(catalog);
 	const highInclude = new Set(pool.pools.high.include);
 	const highExclude = new Set(pool.pools.high.exclude);
 	const lowInclude = new Set(pool.pools.low.include);
@@ -37,19 +40,14 @@ export function assignModelPools(
 		tier: PoolTier,
 		source: "ranked" | "manual",
 		score: number | null,
-		reference: Model<Api> | undefined,
+		model: Model<Api>,
 	): Omit<RankedModelCandidate, "rankPosition"> => {
 		const tierCfg = pool.pools[tier];
 		const overrideEffort = tierCfg.effortOverrides[hint.id];
 		const configuredEffort = overrideEffort ?? tierCfg.defaultEffort;
-		const enrichedHint: DiscoveredModelHint = {
-			...hint,
-			contextWindow: hint.contextWindow ?? reference?.contextWindow ?? undefined,
-			reasoning: hint.reasoning ?? reference?.reasoning,
-		};
 		return {
 			modelId: hint.id,
-			model: buildConcreteModel(pool, enrichedHint, env),
+			model,
 			tier,
 			source,
 			score,
@@ -70,17 +68,26 @@ export function assignModelPools(
 
 	for (const hint of hintById.values()) {
 		const reference = resolveModelReference(hint.id, references);
-		const score = typeof reference?.int === "number" && Number.isFinite(reference.int) ? reference.int : undefined;
+		const model = buildConcreteModel(
+			pool,
+			{
+				...hint,
+				contextWindow: hint.contextWindow ?? reference?.contextWindow ?? undefined,
+				reasoning: hint.reasoning ?? reference?.reasoning,
+			},
+			env,
+		);
+		const score = metrics.resolve({ ...model, identity: classifyModel(model.provider, model.id, { lenient: true }) })?.int;
 
 		let placed = false;
 
 		if (highInclude.has(hint.id) && !highExclude.has(hint.id)) {
-			highList.push(makeCandidate(hint, "high", "manual", score ?? null, reference));
+			highList.push(makeCandidate(hint, "high", "manual", score ?? null, model));
 			placed = true;
 		}
 
 		if (lowInclude.has(hint.id) && !lowExclude.has(hint.id)) {
-			lowList.push(makeCandidate(hint, "low", "manual", score ?? null, reference));
+			lowList.push(makeCandidate(hint, "low", "manual", score ?? null, model));
 			placed = true;
 		}
 
@@ -93,14 +100,14 @@ export function assignModelPools(
 
 		if (score >= pool.pools.high.minScore) {
 			if (!highExclude.has(hint.id)) {
-				highList.push(makeCandidate(hint, "high", "ranked", score, reference));
+				highList.push(makeCandidate(hint, "high", "ranked", score, model));
 			}
 			continue;
 		}
 
 		if (score >= pool.pools.low.minScore) {
 			if (!lowExclude.has(hint.id)) {
-				lowList.push(makeCandidate(hint, "low", "ranked", score, reference));
+				lowList.push(makeCandidate(hint, "low", "ranked", score, model));
 			}
 		}
 	}
