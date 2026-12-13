@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { PoolStateStore } from "../src/state-store.ts";
-import type { BlacklistConfig, RankEntry } from "../src/types.ts";
+import type { BlacklistConfig } from "../src/types.ts";
 
 const tempDirs: string[] = [];
 
@@ -30,17 +30,6 @@ const defaultBlacklist: BlacklistConfig = {
 };
 
 describe("PoolStateStore", () => {
-	test("persists and reads leaderboard rank cache with timestamp", () => {
-		const store = createTempStore();
-		const entries: RankEntry[] = [{ slug: "gpt-6-2-astra", name: "GPT 6.2 Astra", intelligenceIndex: 60.29, scores: {} }];
-		store.saveRankCache("artificial-analysis", entries, 1_700_000_000_000);
-		const loaded = store.loadRankCache("artificial-analysis");
-		expect(loaded).not.toBeNull();
-		expect(loaded!.fetchedAt).toBe(1_700_000_000_000);
-		expect(loaded!.entries).toEqual(entries);
-		store.close();
-	});
-
 	test("records latency, error rate, and auto-blacklists after consecutive failures with cooldown revival", () => {
 		const store = createTempStore();
 		const t0 = 1_700_000_000_000;

@@ -8,7 +8,8 @@ import { createNoOpUIContext } from "@oh-my-pi/pi-coding-agent/extensibility/ext
 import { logger } from "@oh-my-pi/pi-utils";
 import { createPoolRouterExtension, resetProcessRuntimeForTests } from "../index.ts";
 import { stubExtensionApi, stubExtensionContext, UnstubbedHostMember } from "../omomp-shared/host-stub.ts";
-import type { DiscoveredModelHint, RankEntry } from "../src/types.ts";
+import type { DiscoveredModelHint } from "../src/types.ts";
+import { catalogRow } from "./catalog-rows.ts";
 
 type CommandHandler = Parameters<ExtensionAPI["registerCommand"]>[1]["handler"];
 
@@ -93,10 +94,7 @@ providers:
 `,
 		);
 
-		const ranks: RankEntry[] = [
-			{ slug: "gpt-6-2-astra", name: "GPT 6.2 Astra", intelligenceIndex: 60, scores: {} },
-			{ slug: "glm-4-7-flash", name: "GLM 4.7 Flash", intelligenceIndex: 20, scores: {} },
-		];
+		const catalog = [catalogRow("gpt-6.2-astra", { int: 60 }), catalogRow("glm-4.7-flash", { int: 20 })];
 		const discovered: DiscoveredModelHint[] = [{ id: "gpt-6.2-astra" }, { id: "glm-4.7-flash" }];
 		const probed = new Set<string>();
 		const everyModelProbed = Promise.withResolvers<void>();
@@ -104,7 +102,7 @@ providers:
 		const factory = createPoolRouterExtension({
 			modelsPath: modelsYml,
 			stateDir,
-			fetchRanks: async () => ranks,
+			modelCatalog: () => catalog,
 			discoverModels: async () => discovered,
 			streamFn: (model) => {
 				probed.add(model.id);
