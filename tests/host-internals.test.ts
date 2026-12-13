@@ -3,6 +3,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as piAi from "@oh-my-pi/pi-ai";
+import * as catalogIdentity from "@oh-my-pi/pi-catalog/identity";
+import * as catalogMetrics from "@oh-my-pi/pi-catalog/identity/metrics";
 import * as catalogReference from "@oh-my-pi/pi-catalog/identity/reference";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { ExtensionRuntime, loadExtensionFromFactory } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
@@ -34,6 +36,8 @@ const MODULE_PROBES: readonly Probe[] = [
 		members: { push: "function", end: "function" },
 	},
 	{ owner: "@oh-my-pi/pi-coding-agent/extensibility/plugins/loader", target: pluginLoader, members: { getPluginSettings: "function" } },
+	{ owner: "@oh-my-pi/pi-catalog/identity", target: catalogIdentity, members: { classifyModel: "function" } },
+	{ owner: "@oh-my-pi/pi-catalog/identity/metrics", target: catalogMetrics, members: { CatalogMetricsIndex: "function" } },
 	{
 		owner: "@oh-my-pi/pi-catalog/identity/reference",
 		target: catalogReference,

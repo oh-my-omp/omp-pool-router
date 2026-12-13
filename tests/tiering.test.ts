@@ -41,7 +41,7 @@ providers:
 		catalogRow("nemotron-3", { int: 22 }),
 		catalogRow("tiny-weak", { int: 8.5 }),
 		catalogRow("whisper-large-v3"),
-		catalogRow("vendor-chat", { int: 40, reasoning: false }),
+		catalogRow("glm-5.3-flash", { int: 40, reasoning: false }),
 	];
 
 	const discovered: DiscoveredModelHint[] = [
@@ -95,12 +95,12 @@ providers:
 	});
 
 	test("scores a proxied pool id by the catalog model it names and takes that model's reasoning flag", () => {
-		const assigned = assignModelPools(pool, [{ id: "IFM/Vendor-Chat" }], catalog);
-		const [vendor] = assigned.high;
+		const assigned = assignModelPools(pool, [{ id: "zai/GLM-5.3-Flash" }], catalog);
+		const [glm] = assigned.high;
 
-		expect(assigned.high.map((c) => c.modelId)).toEqual(["IFM/Vendor-Chat"]);
-		expect(vendor?.score).toBe(40);
-		expect(vendor?.model.reasoning).toBe(false);
+		expect(assigned.high.map((c) => c.modelId)).toEqual(["zai/GLM-5.3-Flash"]);
+		expect(glm?.score).toBe(40);
+		expect(glm?.model.reasoning).toBe(false);
 	});
 });
 
