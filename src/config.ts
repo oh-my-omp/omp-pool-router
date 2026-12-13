@@ -17,7 +17,6 @@ import {
 	type PoolProviderConfig,
 	type PoolTier,
 	type ProviderOrigin,
-	type RankingConfig,
 	type StaticModelConfig,
 	type TierPoolConfig,
 	toPiEffort,
@@ -256,17 +255,6 @@ function parseTierPool(tier: PoolTier, raw: unknown, virtualProviderName: string
 	};
 }
 
-function parseRanking(raw: unknown): RankingConfig {
-	const rec = isRecord(raw) ? raw : {};
-	return {
-		source: "artificial-analysis",
-		apiKey: asString(rec.apiKey),
-		metric: asString(rec.metric) ?? "intelligenceIndex",
-		cacheTtlHours: asPositiveNumber(rec.cacheTtlHours) ?? 24,
-		aliases: asStringRecord(rec.aliases) ?? {},
-	};
-}
-
 function parseBlacklist(raw: unknown): BlacklistConfig {
 	const rec = isRecord(raw) ? raw : {};
 	const rawCooldown = Array.isArray(rec.cooldownHours)
@@ -325,7 +313,6 @@ function parseSinglePoolProvider(
 		models: parseStaticModels(providerRecord.models),
 		modelOverrides: parseModelOverrides(providerRecord.modelOverrides),
 		modelRules: parseModelRules(routerRecord.modelRules, warnings, sourceProviderName),
-		ranking: parseRanking(routerRecord.ranking),
 		pools: {
 			high: parseTierPool("high", rawPools.high, effectiveVirtualName),
 			low: parseTierPool("low", rawPools.low, effectiveVirtualName),

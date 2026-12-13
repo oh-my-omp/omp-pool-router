@@ -39,7 +39,7 @@ function formatSingleProvider(engine: PoolRouterEngine, snap: ProviderProbeSnaps
 	const stateLabel = snap.probing ? tr("probing...", "探测中...") : tr("ready", "就绪");
 	const lines: string[] = [
 		"",
-		`[${config.virtualProviderName}] (${config.sourceProviderName}, ${stateLabel}) discovered=${snap.discoveredCount} ranks=${snap.ranksCount} unranked-skipped=${snap.unrankedCount}`,
+		`[${config.virtualProviderName}] (${config.sourceProviderName}, ${stateLabel}) discovered=${snap.discoveredCount} unranked-skipped=${snap.unrankedCount}`,
 	];
 	if (snap.lastError) {
 		lines.push(`  error: ${snap.lastError}`);
@@ -141,19 +141,7 @@ export async function handlePoolRouterCommand(
 		case "probe":
 		case "reprobe":
 			ctx.ui.notify(tr("omp-pool-router: probing all pool models...", "omp-pool-router：正在重新并行探测所有池内模型..."), "info");
-			await engine.reprobeAll(false);
-			ctx.ui.notify(formatPoolStatus(engine), "info");
-			return;
-		case "refresh-ranks":
-		case "refresh":
-			ctx.ui.notify(
-				tr(
-					"omp-pool-router: refreshing Artificial Analysis leaderboard and re-probing...",
-					"omp-pool-router：正在刷新 Artificial Analysis 榜单并重新探测...",
-				),
-				"info",
-			);
-			await engine.refreshRanksAndReprobe();
+			await engine.reprobeAll();
 			ctx.ui.notify(formatPoolStatus(engine), "info");
 			return;
 		case "unban": {
@@ -184,8 +172,8 @@ export async function handlePoolRouterCommand(
 		default:
 			ctx.ui.notify(
 				tr(
-					"Usage: /pool-router [status|probe|refresh-ranks|blacklist|ban <provider> <modelId>|unban <provider> <modelId>]",
-					"用法：/pool-router [status|probe|refresh-ranks|blacklist|ban <provider> <modelId>|unban <provider> <modelId>]",
+					"Usage: /pool-router [status|probe|blacklist|ban <provider> <modelId>|unban <provider> <modelId>]",
+					"用法：/pool-router [status|probe|blacklist|ban <provider> <modelId>|unban <provider> <modelId>]",
 				),
 				"info",
 			);

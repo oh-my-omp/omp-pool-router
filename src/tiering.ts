@@ -1,12 +1,11 @@
-import type { Effort } from "@oh-my-pi/pi-ai";
+import type { Api, Effort, Model } from "@oh-my-pi/pi-ai";
+import { buildModelReferenceIndex, resolveModelReference } from "@oh-my-pi/pi-catalog/identity/reference";
 import { buildConcreteModel } from "./config.ts";
-import { matchModelRank } from "./ranking.ts";
 import {
 	type DiscoveredModelHint,
 	type EffortSetting,
 	type PoolProviderConfig,
 	type PoolTier,
-	type RankEntry,
 	type RankedModelCandidate,
 	toPiEffort,
 } from "./types.ts";
@@ -20,9 +19,10 @@ export interface AssignedPools {
 export function assignModelPools(
 	pool: PoolProviderConfig,
 	discovered: readonly DiscoveredModelHint[],
-	ranks: readonly RankEntry[],
+	catalog: readonly Model<Api>[],
 	env: Readonly<Record<string, string | undefined>> = process.env,
 ): AssignedPools {
+	const references = buildModelReferenceIndex(catalog);
 	const highInclude = new Set(pool.pools.high.include);
 	const highExclude = new Set(pool.pools.high.exclude);
 	const lowInclude = new Set(pool.pools.low.include);
@@ -37,17 +37,15 @@ export function assignModelPools(
 		tier: PoolTier,
 		source: "ranked" | "manual",
 		score: number | null,
-		matchedSlug: string | undefined,
-		rankContextWindow: number | undefined,
-		rankReasoning: boolean | undefined,
+		reference: Model<Api> | undefined,
 	): Omit<RankedModelCandidate, "rankPosition"> => {
 		const tierCfg = pool.pools[tier];
 		const overrideEffort = tierCfg.effortOverrides[hint.id];
 		const configuredEffort = overrideEffort ?? tierCfg.defaultEffort;
 		const enrichedHint: DiscoveredModelHint = {
 			...hint,
-			contextWindow: hint.contextWindow ?? rankContextWindow,
-			reasoning: hint.reasoning ?? rankReasoning,
+			contextWindow: hint.contextWindow ?? reference?.contextWindow ?? undefined,
+			reasoning: hint.reasoning ?? reference?.reasoning,
 		};
 		return {
 			modelId: hint.id,
@@ -55,7 +53,6 @@ export function assignModelPools(
 			tier,
 			source,
 			score,
-			matchedSlug,
 			configuredEffort,
 			hasEffortOverride: overrideEffort !== undefined,
 		};
@@ -72,65 +69,38 @@ export function assignModelPools(
 	}
 
 	for (const hint of hintById.values()) {
-		const matched = matchModelRank(hint.id, ranks, {
-			metric: pool.ranking.metric,
-			preferredEffort: pool.pools.high.defaultEffort,
-			aliases: pool.ranking.aliases,
-		});
+		const reference = resolveModelReference(hint.id, references);
+		const score = typeof reference?.int === "number" && Number.isFinite(reference.int) ? reference.int : undefined;
 
 		let placed = false;
 
 		if (highInclude.has(hint.id) && !highExclude.has(hint.id)) {
-			highList.push(
-				makeCandidate(
-					hint,
-					"high",
-					"manual",
-					matched?.score ?? null,
-					matched?.slug,
-					matched?.entry.contextWindowTokens,
-					matched?.entry.isReasoning,
-				),
-			);
+			highList.push(makeCandidate(hint, "high", "manual", score ?? null, reference));
 			placed = true;
 		}
 
 		if (lowInclude.has(hint.id) && !lowExclude.has(hint.id)) {
-			lowList.push(
-				makeCandidate(
-					hint,
-					"low",
-					"manual",
-					matched?.score ?? null,
-					matched?.slug,
-					matched?.entry.contextWindowTokens,
-					matched?.entry.isReasoning,
-				),
-			);
+			lowList.push(makeCandidate(hint, "low", "manual", score ?? null, reference));
 			placed = true;
 		}
 
 		if (placed) continue;
 
-		if (!matched) {
+		if (score === undefined) {
 			unrankedIds.push(hint.id);
 			continue;
 		}
 
-		if (matched.score >= pool.pools.high.minScore) {
+		if (score >= pool.pools.high.minScore) {
 			if (!highExclude.has(hint.id)) {
-				highList.push(
-					makeCandidate(hint, "high", "ranked", matched.score, matched.slug, matched.entry.contextWindowTokens, matched.entry.isReasoning),
-				);
+				highList.push(makeCandidate(hint, "high", "ranked", score, reference));
 			}
 			continue;
 		}
 
-		if (matched.score >= pool.pools.low.minScore) {
+		if (score >= pool.pools.low.minScore) {
 			if (!lowExclude.has(hint.id)) {
-				lowList.push(
-					makeCandidate(hint, "low", "ranked", matched.score, matched.slug, matched.entry.contextWindowTokens, matched.entry.isReasoning),
-				);
+				lowList.push(makeCandidate(hint, "low", "ranked", score, reference));
 			}
 		}
 	}

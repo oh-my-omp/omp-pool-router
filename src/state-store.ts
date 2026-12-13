@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { BlacklistConfig, BlacklistEntry, BlacklistState, ModelMetricsSnapshot, ProbeOutcome, RankEntry } from "./types.ts";
+import type { BlacklistConfig, BlacklistEntry, BlacklistState, ModelMetricsSnapshot, ProbeOutcome } from "./types.ts";
 
 export interface RequestMetricInput {
 	readonly ok: boolean;
@@ -9,11 +9,6 @@ export interface RequestMetricInput {
 	readonly durationMs: number;
 	readonly error?: string;
 	readonly at?: number;
-}
-
-export interface CachedRanks {
-	readonly fetchedAt: number;
-	readonly entries: readonly RankEntry[];
 }
 
 interface RawMetricsRow {
@@ -43,11 +38,6 @@ interface RawBlacklistRow {
 	manual: number;
 }
 
-interface RawRankCacheRow {
-	fetched_at: number;
-	payload: string;
-}
-
 interface RawRecentRow {
 	ok: number;
 }
@@ -63,11 +53,7 @@ export class PoolStateStore {
 		this.#db.exec("PRAGMA journal_mode = WAL;");
 		this.#db.exec("PRAGMA busy_timeout = 5000;");
 		this.#db.exec(`
-			CREATE TABLE IF NOT EXISTS rank_cache (
-				source TEXT PRIMARY KEY,
-				fetched_at INTEGER NOT NULL,
-				payload TEXT NOT NULL
-			);
+			DROP TABLE IF EXISTS rank_cache;
 			CREATE TABLE IF NOT EXISTS model_metrics (
 				provider TEXT NOT NULL,
 				model_id TEXT NOT NULL,
@@ -110,27 +96,6 @@ export class PoolStateStore {
 
 	close(): void {
 		this.#db.close();
-	}
-
-	saveRankCache(source: string, entries: readonly RankEntry[], fetchedAt = Date.now()): void {
-		this.#db
-			.query(
-				`INSERT INTO rank_cache (source, fetched_at, payload) VALUES (?1, ?2, ?3)
-				 ON CONFLICT(source) DO UPDATE SET fetched_at = excluded.fetched_at, payload = excluded.payload`,
-			)
-			.run(source, fetchedAt, JSON.stringify(entries));
-	}
-
-	loadRankCache(source: string): CachedRanks | null {
-		const row = this.#db.query<RawRankCacheRow, [string]>("SELECT fetched_at, payload FROM rank_cache WHERE source = ?1").get(source);
-		if (!row) return null;
-		try {
-			const parsed: unknown = JSON.parse(row.payload);
-			if (!Array.isArray(parsed)) return null;
-			return { fetchedAt: row.fetched_at, entries: parsed as RankEntry[] };
-		} catch {
-			return null;
-		}
 	}
 
 	recordProbeResult(provider: string, modelId: string, outcome: ProbeOutcome, blacklistCfg?: BlacklistConfig): void {

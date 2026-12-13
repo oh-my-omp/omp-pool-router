@@ -11,7 +11,7 @@ import type { StreamSimpleFn } from "./src/prober.ts";
 import { PoolRouterEngine } from "./src/router.ts";
 import { PoolStateStore } from "./src/state-store.ts";
 import { createPoolStreamSimple } from "./src/stream.ts";
-import { type DiscoveredModelHint, type PoolProviderConfig, type RankEntry, type RankingConfig, toPiEffort } from "./src/types.ts";
+import { type DiscoveredModelHint, type ModelCatalogSource, type PoolProviderConfig, toPiEffort } from "./src/types.ts";
 
 export const POOL_ROUTER_API = "omp-pool-router" as Api;
 const PLUGIN_NAME = manifest.name;
@@ -40,7 +40,7 @@ export interface PoolRouterExtensionOverrides {
 	readonly stateDir?: string;
 	readonly env?: Readonly<Record<string, string | undefined>>;
 	readonly streamFn?: StreamSimpleFn;
-	readonly fetchRanks?: (config: RankingConfig) => Promise<readonly RankEntry[]>;
+	readonly modelCatalog?: ModelCatalogSource;
 	readonly discoverModels?: (pool: PoolProviderConfig) => Promise<readonly DiscoveredModelHint[]>;
 }
 
@@ -80,7 +80,7 @@ function getOrCreateRuntime(
 		pools: parsed.pools,
 		store,
 		streamFn: overrides.streamFn,
-		fetchRanks: overrides.fetchRanks,
+		modelCatalog: overrides.modelCatalog,
 		discoverModels: overrides.discoverModels,
 		env: overrides.env,
 		onLog: (level, message, data) => {
@@ -173,7 +173,7 @@ export function createPoolRouterExtension(overrides: PoolRouterExtensionOverride
 				"查看和管理 omp-pool-router 池子、延迟/错误率统计、探测状态与全局黑名单",
 			),
 			getArgumentCompletions: (prefix) => {
-				const subcommands = ["status", "probe", "refresh-ranks", "blacklist", "ban", "unban"];
+				const subcommands = ["status", "probe", "blacklist", "ban", "unban"];
 				const trimmed = prefix.trim().toLowerCase();
 				if (trimmed.includes(" ")) return null;
 				const matches = subcommands.filter((item) => item.startsWith(trimmed)).map((item) => ({ value: item, label: item }));
@@ -195,6 +195,10 @@ export function createPoolRouterExtension(overrides: PoolRouterExtensionOverride
 						}
 					}
 				} catch {}
+			}
+			if (!overrides.modelCatalog) {
+				const registry = ctx.modelRegistry;
+				runtime.engine.bindModelCatalog(() => registry.getAll());
 			}
 			bindSessionUi(ctx);
 		});
