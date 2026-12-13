@@ -8,7 +8,7 @@ import type { ExtensionFactory, ProviderConfig } from "@oh-my-pi/pi-coding-agent
 import { ExtensionRuntime, loadExtensionFromFactory } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { createPoolRouterExtension, POOL_ROUTER_API, type PoolRouterExtensionOverrides, resetProcessRuntimeForTests } from "../index.ts";
-import { fetchArtificialAnalysisRanks } from "../src/ranking.ts";
+import { catalogRow } from "./catalog-rows.ts";
 
 type ProbeReply = { readonly kind: "tool-call"; readonly delayMs: number } | { readonly kind: "hang" };
 type ChatReply = { readonly kind: "text" } | { readonly kind: "reject"; readonly status: number };
@@ -57,14 +57,14 @@ const REJECTING: ChatReply = { kind: "reject", status: 422 };
 const POLICY: BlacklistPolicy = { consecutiveFailures: 2, cooldownHours: [6, 24] };
 const PROBED_MODELS = ["astra", "lyra", "nova", "orion", "vega"];
 const SLOW_MODELS: Readonly<Record<string, true>> = { orion: true, vega: true, nova: true };
-const LEADERBOARD = [
-	{ slug: "astra", name: "Astra", intelligence_index: 90 },
-	{ slug: "orion", name: "Orion", intelligence_index: 85 },
-	{ slug: "vega", name: "Vega", intelligence_index: 40 },
-	{ slug: "nova", name: "Nova", intelligence_index: 35 },
-	{ slug: "lyra", name: "Lyra", intelligence_index: 20 },
+const CATALOG = [
+	catalogRow("astra", { int: 90 }),
+	catalogRow("orion", { int: 85 }),
+	catalogRow("vega", { int: 40 }),
+	catalogRow("nova", { int: 35 }),
+	catalogRow("lyra", { int: 20 }),
 ];
-const DISCOVERED = [...LEADERBOARD.map(({ slug }) => slug), "whisper"];
+const DISCOVERED = [...CATALOG.map(({ id }) => id), "whisper"];
 const ACTIVE: BanState = { kind: "active", failures: 0 };
 const UNREADABLE_REQUEST: CompletionRequest = { model: "", probe: false, label: "" };
 
@@ -152,7 +152,6 @@ class ScriptedUpstream {
 	#seq = 0;
 	#inflight = 0;
 	discoveryRequests = 0;
-	leaderboardRequests = 0;
 
 	constructor() {
 		this.#server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (request) => this.#handle(request) });
@@ -161,12 +160,6 @@ class ScriptedUpstream {
 	get origin(): string {
 		return `http://127.0.0.1:${this.#server.port}`;
 	}
-
-	readonly leaderboardFetch: typeof fetch = Object.assign(
-		(input: string | URL | Request, init?: RequestInit) =>
-			fetch(new URL(new URL(input instanceof Request ? input.url : input).pathname, this.origin), init),
-		{ preconnect: fetch.preconnect },
-	);
 
 	trace(): WireCall[] {
 		return [...this.#calls].sort((a, b) => a.seq - b.seq);
@@ -200,10 +193,6 @@ class ScriptedUpstream {
 		if (request.method === "GET" && url.pathname === "/v1/models") {
 			this.discoveryRequests++;
 			return Response.json({ data: DISCOVERED.map((id) => ({ id })) });
-		}
-		if (request.method === "GET" && url.pathname === "/api/v2/language/models") {
-			this.leaderboardRequests++;
-			return Response.json({ data: LEADERBOARD });
 		}
 		if (request.method === "POST" && url.pathname === "/v1/chat/completions") return this.#complete(request);
 		return new Response("not found", { status: 404 });
@@ -343,16 +332,15 @@ const TRACE_BOUNDARIES = {
 	env: { kind: "real" },
 	streamFn: { kind: "real" },
 	discoverModels: { kind: "real" },
-	fetchRanks: {
+	modelCatalog: {
 		kind: "stand-in",
-		stand: (upstream) => (config) => fetchArtificialAnalysisRanks(config, { fetchImpl: upstream.leaderboardFetch }),
+		stand: () => () => CATALOG,
 		drift: [
-			"the Artificial Analysis v2 API itself: its response schema, x-api-key authentication, quota and rate limits",
-			"the HTML leaderboard fallback, which runs only when no API key is set or the API returns no models",
-			"how real leaderboard slugs line up with the model ids a real pool provider lists",
+			"the real omp ModelRegistry bound at session_start: which catalog rows it holds and how their intelligence scores refresh from omp's catalog service",
+			"how the model ids a real pool provider lists resolve to catalog rows under omp's proxy reference rules",
 		],
 		backstop:
-			"tests/ranking.test.ts parses captured API and HTML payload shapes; `/pool-router refresh-ranks` against artificialanalysis.ai in a real omp session before a release",
+			"tests/tiering.test.ts resolves a proxied pool id to its catalog row; a real omp session compares `/pool-router status` scores with the model picker's Int column (omp-maintenance e2e) before a release",
 	},
 	provider: {
 		kind: "stand-in",
@@ -372,7 +360,7 @@ const TRACE_BOUNDARIES = {
 		stand: { activate, ask },
 		drift: [
 			"how AgentSession turns the queued provider registration into models and calls streamSimple: the trace calls it with a hand-built placeholder model and no sessionId, reasoning, signal or images, so sticky routing, the caller's effort and image filtering are not traced",
-			"session_start, session_switch, agent_start and turn_start never fire, so the plugin-settings modelsPath and the status line are not traced",
+			"session_start, session_switch, agent_start and turn_start never fire, so the plugin-settings modelsPath, the ModelRegistry catalog binding and the status line are not traced",
 			"how omp starts a subagent: the trace loads the factory a second time in the same module instance, which is what lets the module-level runtime be shared",
 		],
 		backstop:
@@ -419,8 +407,6 @@ providers:
       type: proxy
     poolRouter:
       provider: trace
-      ranking:
-        apiKey: aa-trace
       pools:
         high:
           id: high
@@ -447,7 +433,7 @@ providers:
 	const factory = createPoolRouterExtension({
 		modelsPath,
 		stateDir,
-		fetchRanks: TRACE_BOUNDARIES.fetchRanks.stand(upstream),
+		modelCatalog: TRACE_BOUNDARIES.modelCatalog.stand(),
 	});
 	return { upstream, dir, stateDir, factory };
 }
@@ -578,7 +564,6 @@ describe("router over a real local HTTP upstream", () => {
 		expect(sub.stream).toBe(main.stream);
 		expect(replies).toEqual(["served-by:astra", "served-by:astra"]);
 		expect(rig.upstream.discoveryRequests).toBe(1);
-		expect(rig.upstream.leaderboardRequests).toBe(1);
 		assertProbedOnce(trace);
 	});
 });

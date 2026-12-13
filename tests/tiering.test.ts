@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { parseModelsYamlForPoolRouter } from "../src/config.ts";
 import { assignModelPools, resolveEffectiveEffort } from "../src/tiering.ts";
-import { type DiscoveredModelHint, type RankEntry, toPiEffort } from "../src/types.ts";
+import { type DiscoveredModelHint, toPiEffort } from "../src/types.ts";
+import { catalogRow } from "./catalog-rows.ts";
 
 describe("assignModelPools", () => {
 	const yaml = `
@@ -33,13 +34,14 @@ providers:
 `;
 	const pool = parseModelsYamlForPoolRouter(yaml).pools[0]!;
 
-	const ranks: RankEntry[] = [
-		{ slug: "gpt-6-2-astra", name: "GPT 6.2 Astra (High)", suffix: "High", intelligenceIndex: 60.29, scores: {} },
-		{ slug: "grok-4-7", name: "Grok 4.7 (High)", suffix: "High", intelligenceIndex: 35.18, scores: {} },
-		{ slug: "grok-4-7", name: "Grok 4.7 (Medium)", suffix: "Medium", intelligenceIndex: 34.0, scores: {} },
-		{ slug: "grok-excluded", name: "Grok Excluded", intelligenceIndex: 55.0, scores: {} },
-		{ slug: "nemotron-3", name: "Nemotron 3", intelligenceIndex: 22.0, scores: {} },
-		{ slug: "tiny-weak", name: "Tiny Weak", intelligenceIndex: 8.5, scores: {} },
+	const catalog = [
+		catalogRow("gpt-6.2-astra", { int: 60.29 }),
+		catalogRow("grok-4.7", { int: 35.18 }),
+		catalogRow("grok-excluded", { int: 55 }),
+		catalogRow("nemotron-3", { int: 22 }),
+		catalogRow("tiny-weak", { int: 8.5 }),
+		catalogRow("whisper-large-v3"),
+		catalogRow("vendor-chat", { int: 40, reasoning: false }),
 	];
 
 	const discovered: DiscoveredModelHint[] = [
@@ -54,7 +56,7 @@ providers:
 	];
 
 	test("places ranked models strictly by threshold, ignores unranked/below-threshold, and honors manual include/exclude", () => {
-		const assigned = assignModelPools(pool, discovered, ranks);
+		const assigned = assignModelPools(pool, discovered, catalog);
 		const highIds = assigned.high.map((c) => c.modelId);
 		const lowIds = assigned.low.map((c) => c.modelId);
 
@@ -86,9 +88,19 @@ providers:
 	});
 
 	test("keeps pools independent: no model appears in low just because high threshold is higher", () => {
-		const assigned = assignModelPools(pool, [{ id: "whisper-large-v3" }, { id: "tiny-weak" }], ranks);
+		const assigned = assignModelPools(pool, [{ id: "whisper-large-v3" }, { id: "tiny-weak" }], catalog);
 		expect(assigned.high).toHaveLength(0);
 		expect(assigned.low).toHaveLength(0);
+		expect(assigned.unrankedIds).toEqual(["whisper-large-v3"]);
+	});
+
+	test("scores a proxied pool id by the catalog model it names and takes that model's reasoning flag", () => {
+		const assigned = assignModelPools(pool, [{ id: "IFM/Vendor-Chat" }], catalog);
+		const [vendor] = assigned.high;
+
+		expect(assigned.high.map((c) => c.modelId)).toEqual(["IFM/Vendor-Chat"]);
+		expect(vendor?.score).toBe(40);
+		expect(vendor?.model.reasoning).toBe(false);
 	});
 });
 

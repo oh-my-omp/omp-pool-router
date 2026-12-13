@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as piAi from "@oh-my-pi/pi-ai";
+import * as catalogReference from "@oh-my-pi/pi-catalog/identity/reference";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { ExtensionRuntime, loadExtensionFromFactory } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
 import * as pluginLoader from "@oh-my-pi/pi-coding-agent/extensibility/plugins/loader";
@@ -33,6 +34,11 @@ const MODULE_PROBES: readonly Probe[] = [
 		members: { push: "function", end: "function" },
 	},
 	{ owner: "@oh-my-pi/pi-coding-agent/extensibility/plugins/loader", target: pluginLoader, members: { getPluginSettings: "function" } },
+	{
+		owner: "@oh-my-pi/pi-catalog/identity/reference",
+		target: catalogReference,
+		members: { buildModelReferenceIndex: "function", resolveModelReference: "function" },
+	},
 ];
 
 async function realExtensionApi(): Promise<ExtensionAPI> {
@@ -83,7 +89,7 @@ providers:
 `,
 		);
 		const runtime = new ExtensionRuntime();
-		const factory = createPoolRouterExtension({ modelsPath, stateDir: path.join(dir, "state"), fetchRanks: async () => [] });
+		const factory = createPoolRouterExtension({ modelsPath, stateDir: path.join(dir, "state"), modelCatalog: () => [] });
 		const extension = await loadExtensionFromFactory(factory, dir, new EventBus(), runtime, "omp-pool-router");
 
 		expect(

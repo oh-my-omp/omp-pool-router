@@ -8,7 +8,8 @@ import { parseModelsYamlForPoolRouter } from "../src/config.ts";
 import { PoolRouterEngine } from "../src/router.ts";
 import { PoolStateStore } from "../src/state-store.ts";
 import { createPoolStreamSimple } from "../src/stream.ts";
-import { type DiscoveredModelHint, type RankEntry, toPiEffort } from "../src/types.ts";
+import { type DiscoveredModelHint, toPiEffort } from "../src/types.ts";
+import { catalogRow } from "./catalog-rows.ts";
 
 const tempDirs: string[] = [];
 
@@ -103,10 +104,10 @@ providers:
         cooldownHours: [6, 24]
 `;
 
-const testRanks: RankEntry[] = [
-	{ slug: "gpt-6-2-astra", name: "GPT 6.2 Astra (High)", suffix: "High", intelligenceIndex: 60.29, scores: {} },
-	{ slug: "grok-4-7", name: "Grok 4.7 (High)", suffix: "High", intelligenceIndex: 35.18, scores: {} },
-	{ slug: "glm-4-7-flash", name: "GLM 4.7 Flash", intelligenceIndex: 20.0, scores: {} },
+const testCatalog = [
+	catalogRow("gpt-6.2-astra", { int: 60.29 }),
+	catalogRow("grok-4.7", { int: 35.18 }),
+	catalogRow("glm-4.7-flash", { int: 20 }),
 ];
 
 const testDiscovered: DiscoveredModelHint[] = [
@@ -142,7 +143,7 @@ describe("PoolRouterEngine + createPoolStreamSimple", () => {
 		const engine = new PoolRouterEngine({
 			pools,
 			store,
-			fetchRanks: async () => testRanks,
+			modelCatalog: () => testCatalog,
 			discoverModels: async () => testDiscovered,
 			streamFn: (model, context) => {
 				const isProbe = (context.tools ?? []).some((t) => t.name === "ping");
@@ -209,7 +210,7 @@ describe("PoolRouterEngine + createPoolStreamSimple", () => {
 		const engine = new PoolRouterEngine({
 			pools,
 			store,
-			fetchRanks: async () => testRanks,
+			modelCatalog: () => testCatalog,
 			discoverModels: async () => testDiscovered,
 			streamFn: (model, context, options) => {
 				const isProbe = (context.tools ?? []).some((t) => t.name === "ping");
