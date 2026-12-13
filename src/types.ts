@@ -73,13 +73,7 @@ export interface TierPoolConfig {
 	readonly maxTokens: number;
 }
 
-export interface RankingConfig {
-	readonly source: "artificial-analysis";
-	readonly apiKey?: string;
-	readonly metric: string;
-	readonly cacheTtlHours: number;
-	readonly aliases: Readonly<Record<string, string>>;
-}
+export type ModelCatalogSource = () => readonly Model<Api>[];
 
 export interface ProbeConfig {
 	readonly timeoutMs: number;
@@ -109,7 +103,6 @@ export interface PoolProviderConfig {
 	readonly models: readonly StaticModelConfig[];
 	readonly modelOverrides: Readonly<Record<string, ModelOverrideConfig>>;
 	readonly modelRules: readonly ModelRuleConfig[];
-	readonly ranking: RankingConfig;
 	readonly pools: Readonly<Record<PoolTier, TierPoolConfig>>;
 	readonly probe: ProbeConfig;
 	readonly blacklist: BlacklistConfig;
@@ -131,23 +124,12 @@ export interface DiscoveredModelHint {
 	readonly supportsTools?: boolean;
 }
 
-export interface RankEntry {
-	readonly slug: string;
-	readonly name: string;
-	readonly suffix?: string;
-	readonly intelligenceIndex: number;
-	readonly scores: Readonly<Record<string, number>>;
-	readonly isReasoning?: boolean;
-	readonly contextWindowTokens?: number;
-}
-
 export interface RankedModelCandidate {
 	readonly modelId: string;
 	readonly model: Model<Api>;
 	readonly tier: PoolTier;
 	readonly source: "ranked" | "manual";
 	readonly score: number | null;
-	readonly matchedSlug?: string;
 	readonly configuredEffort?: EffortSetting;
 	readonly hasEffortOverride: boolean;
 	readonly rankPosition: number;

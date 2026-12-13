@@ -1,18 +1,10 @@
+import type { Api, Model } from "@oh-my-pi/pi-ai";
 import { resolveConfigValue } from "./config.ts";
 import { discoverPoolModels } from "./discovery.ts";
 import { isFastTrackWinner, probeModelToolCall, type StreamSimpleFn } from "./prober.ts";
-import { fetchArtificialAnalysisRanks } from "./ranking.ts";
 import type { PoolStateStore } from "./state-store.ts";
 import { assignModelPools } from "./tiering.ts";
-import type {
-	DiscoveredModelHint,
-	PoolProviderConfig,
-	PoolTier,
-	ProbeOutcome,
-	RankEntry,
-	RankedModelCandidate,
-	RankingConfig,
-} from "./types.ts";
+import type { DiscoveredModelHint, ModelCatalogSource, PoolProviderConfig, PoolTier, ProbeOutcome, RankedModelCandidate } from "./types.ts";
 
 interface Deferred {
 	readonly promise: Promise<void>;
@@ -40,7 +32,6 @@ export interface ProviderProbeSnapshot {
 	readonly probing: boolean;
 	readonly discoveredCount: number;
 	readonly unrankedCount: number;
-	readonly ranksCount: number;
 	readonly lastError: string | null;
 	readonly candidates: Readonly<Record<PoolTier, readonly RankedModelCandidate[]>>;
 	readonly probeResults: ReadonlyMap<string, ProbeOutcome>;
@@ -53,7 +44,6 @@ interface ProviderRuntimeState {
 	probeStarted: boolean;
 	discoveredCount: number;
 	unrankedCount: number;
-	ranksCount: number;
 	lastError: string | null;
 	candidates: Record<PoolTier, readonly RankedModelCandidate[]>;
 	probeResults: Map<string, ProbeOutcome>;
@@ -67,7 +57,7 @@ export interface PoolRouterEngineOptions {
 	readonly pools: readonly PoolProviderConfig[];
 	readonly store: PoolStateStore;
 	readonly streamFn?: StreamSimpleFn;
-	readonly fetchRanks?: (config: RankingConfig) => Promise<readonly RankEntry[]>;
+	readonly modelCatalog?: ModelCatalogSource;
 	readonly discoverModels?: (pool: PoolProviderConfig) => Promise<readonly DiscoveredModelHint[]>;
 	readonly env?: Readonly<Record<string, string | undefined>>;
 	readonly onLog?: (level: "info" | "warn" | "debug", message: string, data?: Record<string, unknown>) => void;
@@ -97,7 +87,8 @@ export class PoolRouterEngine {
 	readonly #states = new Map<string, ProviderRuntimeState>();
 	readonly #store: PoolStateStore;
 	readonly #streamFn?: StreamSimpleFn;
-	readonly #fetchRanks: (config: RankingConfig) => Promise<readonly RankEntry[]>;
+	readonly #modelCatalogBound = createDeferred();
+	#modelCatalog: ModelCatalogSource = () => [];
 	readonly #discoverModels: (pool: PoolProviderConfig) => Promise<readonly DiscoveredModelHint[]>;
 	readonly #env: Readonly<Record<string, string | undefined>>;
 	readonly #onLog?: PoolRouterEngineOptions["onLog"];
@@ -108,7 +99,7 @@ export class PoolRouterEngine {
 	constructor(options: PoolRouterEngineOptions) {
 		this.#store = options.store;
 		this.#streamFn = options.streamFn;
-		this.#fetchRanks = options.fetchRanks ?? ((cfg) => fetchArtificialAnalysisRanks(cfg));
+		if (options.modelCatalog) this.bindModelCatalog(options.modelCatalog);
 		this.#discoverModels = options.discoverModels ?? ((pool) => discoverPoolModels(pool, { env: this.#env }));
 		this.#env = options.env ?? process.env;
 		this.#onLog = options.onLog;
@@ -126,7 +117,6 @@ export class PoolRouterEngine {
 			probeStarted: false,
 			discoveredCount: 0,
 			unrankedCount: 0,
-			ranksCount: 0,
 			lastError: null,
 			candidates: { high: [], low: [] },
 			probeResults: new Map(),
@@ -143,6 +133,16 @@ export class PoolRouterEngine {
 
 	get streamFn(): StreamSimpleFn | undefined {
 		return this.#streamFn;
+	}
+
+	bindModelCatalog(source: ModelCatalogSource): void {
+		this.#modelCatalog = source;
+		this.#modelCatalogBound.resolve();
+	}
+
+	async #readModelCatalog(): Promise<readonly Model<Api>[]> {
+		await this.#modelCatalogBound.promise;
+		return this.#modelCatalog();
 	}
 
 	onRoute(listener: (decision: RouteDecision) => void): () => void {
@@ -185,7 +185,6 @@ export class PoolRouterEngine {
 			probing: state.probing,
 			discoveredCount: state.discoveredCount,
 			unrankedCount: state.unrankedCount,
-			ranksCount: state.ranksCount,
 			lastError: state.lastError,
 			candidates: state.candidates,
 			probeResults: new Map(state.probeResults),
@@ -196,28 +195,24 @@ export class PoolRouterEngine {
 	startStartupProbes(): void {
 		for (const state of this.#states.values()) {
 			if (!state.probeStarted) {
-				this.#launchProbeRun(state, false);
+				this.#launchProbeRun(state);
 			}
 		}
 	}
 
-	async reprobeAll(forceRefreshRanks = false): Promise<void> {
+	async reprobeAll(): Promise<void> {
 		const runs: Promise<void>[] = [];
 		for (const state of this.#states.values()) {
-			runs.push(this.#launchProbeRun(state, forceRefreshRanks));
+			runs.push(this.#launchProbeRun(state));
 		}
 		await Promise.allSettled(runs);
-	}
-
-	async refreshRanksAndReprobe(): Promise<void> {
-		await this.reprobeAll(true);
 	}
 
 	async waitForAllProbes(): Promise<void> {
 		await Promise.allSettled([...this.#states.values()].map((state) => state.allSettled.promise));
 	}
 
-	#launchProbeRun(state: ProviderRuntimeState, forceRefreshRanks: boolean): Promise<void> {
+	#launchProbeRun(state: ProviderRuntimeState): Promise<void> {
 		state.probeStarted = true;
 		state.probing = true;
 		state.lastError = null;
@@ -226,48 +221,18 @@ export class PoolRouterEngine {
 		state.tierReady = { high: createDeferred(), low: createDeferred() };
 		state.allSettled = createDeferred();
 
-		const run = this.#executeProbeRun(state, forceRefreshRanks);
+		const run = this.#executeProbeRun(state);
 		state.activeProbeRun = run;
 		return run;
 	}
 
-	async #loadRanks(config: PoolProviderConfig, forceRefresh: boolean): Promise<readonly RankEntry[]> {
-		const cacheKey = config.ranking.source;
-		const ttlMs = config.ranking.cacheTtlHours * 3_600_000;
-		const cached = this.#store.loadRankCache(cacheKey);
-		const now = Date.now();
-		if (!forceRefresh && cached && now - cached.fetchedAt < ttlMs && cached.entries.length > 0) {
-			return cached.entries;
-		}
-		try {
-			const resolvedRanking: RankingConfig = {
-				...config.ranking,
-				apiKey: resolveConfigValue(config.ranking.apiKey, this.#env),
-			};
-			const fresh = await this.#fetchRanks(resolvedRanking);
-			if (fresh.length > 0) {
-				this.#store.saveRankCache(cacheKey, fresh, now);
-				return fresh;
-			}
-		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			this.#onLog?.("warn", "omp-pool-router: leaderboard fetch failed", {
-				provider: config.virtualProviderName,
-				error: message,
-			});
-			if (cached && cached.entries.length > 0) return cached.entries;
-		}
-		return cached?.entries ?? [];
-	}
-
-	async #executeProbeRun(state: ProviderRuntimeState, forceRefreshRanks: boolean): Promise<void> {
+	async #executeProbeRun(state: ProviderRuntimeState): Promise<void> {
 		const { config } = state;
 		try {
-			const [ranks, discovered] = await Promise.all([this.#loadRanks(config, forceRefreshRanks), this.#discoverModels(config)]);
-			state.ranksCount = ranks.length;
+			const [catalog, discovered] = await Promise.all([this.#readModelCatalog(), this.#discoverModels(config)]);
 			state.discoveredCount = discovered.length;
 
-			const assigned = assignModelPools(config, discovered, ranks, this.#env);
+			const assigned = assignModelPools(config, discovered, catalog, this.#env);
 			state.candidates = { high: assigned.high, low: assigned.low };
 			state.unrankedCount = assigned.unrankedIds.length;
 
@@ -350,7 +315,7 @@ export class PoolRouterEngine {
 			throw new Error(`Pool provider "${virtualProvider}" is not registered`);
 		}
 		if (!state.probeStarted) {
-			this.#launchProbeRun(state, false);
+			this.#launchProbeRun(state);
 		}
 
 		await awaitAbortable(state.tierReady[tier].promise, options.signal);
