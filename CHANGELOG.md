@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-15
+
 ### Fixed
 
 - Several omp processes starting at once no longer fail to load the extension with `database is locked`: the pool state database now waits up to 5 s for another process's lock before switching to WAL, instead of failing at once.
