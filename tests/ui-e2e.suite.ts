@@ -12,6 +12,7 @@ import {
 	tuiStyleKey,
 	tuiStylesDiffer,
 	type UiE2eFixtureContext,
+	type UiE2eFixtureRun,
 	type UiE2eRequest,
 	type UiE2eTurn,
 } from "../omomp-shared/ui-e2e.ts";
@@ -81,9 +82,10 @@ function poolModelsYaml(baseUrl: string): string {
 	return `${JSON.stringify({ providers: { scripted, [SOURCE]: source } }, null, 2)}\n`;
 }
 
-async function poolFixture(context: UiE2eFixtureContext): Promise<undefined> {
-	await writeFile(path.join(context.agentDir, "models.yml"), poolModelsYaml(context.providerBaseUrl));
-	return undefined;
+async function poolFixture(context: UiE2eFixtureContext): Promise<UiE2eFixtureRun> {
+	const modelsPath = path.join(context.agentDir, "models.yml");
+	await writeFile(modelsPath, poolModelsYaml(context.providerBaseUrl));
+	return { env: { OMP_POOL_ROUTER_MODELS_PATH: modelsPath } };
 }
 
 function poolTurn(request: UiE2eRequest): UiE2eTurn {
