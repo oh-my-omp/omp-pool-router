@@ -50,8 +50,8 @@ export class PoolStateStore {
 	constructor(dbPath: string) {
 		fs.mkdirSync(path.dirname(dbPath), { recursive: true });
 		this.#db = new Database(dbPath, { create: true });
-		this.#db.exec("PRAGMA journal_mode = WAL;");
 		this.#db.exec("PRAGMA busy_timeout = 5000;");
+		this.#db.exec("PRAGMA journal_mode = WAL;");
 		this.#db.exec(`
 			DROP TABLE IF EXISTS rank_cache;
 			CREATE TABLE IF NOT EXISTS model_metrics (

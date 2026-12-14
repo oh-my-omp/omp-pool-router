@@ -30,6 +30,34 @@ const defaultBlacklist: BlacklistConfig = {
 };
 
 describe("PoolStateStore", () => {
+	test("opens while another process holds the database lock instead of failing with database is locked", async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-pool-router-store-"));
+		tempDirs.push(dir);
+		const dbPath = path.join(dir, "state.db");
+		const holder = Bun.spawn(
+			[
+				process.execPath,
+				"-e",
+				`const { Database } = require("bun:sqlite");
+				const db = new Database(${JSON.stringify(dbPath)}, { create: true });
+				db.exec("BEGIN EXCLUSIVE; CREATE TABLE held (x INTEGER);");
+				console.log("locked");
+				Bun.sleepSync(800);
+				db.exec("COMMIT;");
+				db.close();`,
+			],
+			{ stdout: "pipe", stderr: "inherit" },
+		);
+		const reader = holder.stdout.getReader();
+		const first = await reader.read();
+		expect(new TextDecoder().decode(first.value)).toContain("locked");
+
+		const store = new PoolStateStore(dbPath);
+		store.recordProbeResult("p", "m", { status: "pass", latencyMs: 10, checkedAt: Date.now() });
+		store.close();
+		expect(await holder.exited).toBe(0);
+	});
+
 	test("records latency, error rate, and auto-blacklists after consecutive failures with cooldown revival", () => {
 		const store = createTempStore();
 		const t0 = 1_700_000_000_000;
