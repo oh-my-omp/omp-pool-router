@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-14
+
 ### Breaking Changes
 
 - Pool models are scored by omp's model catalog, the intelligence value the `/model` picker shows in its Int column, instead of the Artificial Analysis leaderboard. Each model has one score, measured at its highest reasoning effort, so `minScore` thresholds and pool order can differ from before.
