@@ -1,6 +1,10 @@
 import type { Api, Effort, Model } from "@oh-my-pi/pi-ai";
 
-export type PoolTier = "high" | "low";
+export type DefaultPoolKey = "high" | "low";
+
+export type ProbeKind = "tool-call" | "text";
+
+export type PoolMembers = { readonly kind: "scored"; readonly minScore: number } | { readonly kind: "all" };
 
 export type EffortName = `${Effort}`;
 
@@ -60,10 +64,12 @@ export interface FastTrackConfig {
 	readonly maxLatencyMs: number;
 }
 
-export interface TierPoolConfig {
+export interface PoolConfig {
+	readonly key: string;
 	readonly id: string;
 	readonly name: string;
-	readonly minScore: number;
+	readonly members: PoolMembers;
+	readonly probe: ProbeKind;
 	readonly defaultEffort?: EffortSetting;
 	readonly include: readonly string[];
 	readonly exclude: readonly string[];
@@ -103,7 +109,7 @@ export interface PoolProviderConfig {
 	readonly models: readonly StaticModelConfig[];
 	readonly modelOverrides: Readonly<Record<string, ModelOverrideConfig>>;
 	readonly modelRules: readonly ModelRuleConfig[];
-	readonly pools: Readonly<Record<PoolTier, TierPoolConfig>>;
+	readonly pools: Readonly<Record<DefaultPoolKey, PoolConfig> & Record<string, PoolConfig>>;
 	readonly probe: ProbeConfig;
 	readonly blacklist: BlacklistConfig;
 }
@@ -127,8 +133,8 @@ export interface DiscoveredModelHint {
 export interface RankedModelCandidate {
 	readonly modelId: string;
 	readonly model: Model<Api>;
-	readonly tier: PoolTier;
-	readonly source: "ranked" | "manual";
+	readonly poolKey: string;
+	readonly source: "ranked" | "manual" | "all";
 	readonly score: number | null;
 	readonly configuredEffort?: EffortSetting;
 	readonly hasEffortOverride: boolean;
@@ -139,7 +145,8 @@ export type ProbeOutcome =
 	| { readonly status: "pass"; readonly latencyMs: number; readonly checkedAt: number }
 	| { readonly status: "timeout"; readonly latencyMs: number; readonly checkedAt: number }
 	| { readonly status: "error"; readonly latencyMs: number; readonly error: string; readonly checkedAt: number }
-	| { readonly status: "no-tool-call"; readonly latencyMs: number; readonly checkedAt: number };
+	| { readonly status: "no-tool-call"; readonly latencyMs: number; readonly checkedAt: number }
+	| { readonly status: "no-text"; readonly latencyMs: number; readonly checkedAt: number };
 
 export interface ModelMetricsSnapshot {
 	readonly provider: string;

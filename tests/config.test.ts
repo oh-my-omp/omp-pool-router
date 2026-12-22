@@ -70,14 +70,14 @@ providers:
 		expect(pool.api).toBe("openai-completions");
 		expect(pool.discovery?.type).toBe("proxy");
 		expect(pool.pools.high.id).toBe("high");
-		expect(pool.pools.high.minScore).toBe(32);
+		expect(pool.pools.high.members).toEqual({ kind: "scored", minScore: 32 });
 		expect(pool.pools.high.defaultEffort).toBe("high");
 		expect(pool.pools.high.include).toEqual(["custom-vip"]);
 		expect(pool.pools.high.exclude).toEqual(["bad-model"]);
 		expect(pool.pools.high.effortOverrides).toEqual({ "grok-4.7": "medium" });
 		expect(pool.pools.high.fastTrack).toEqual({ minScore: 35, topN: undefined, maxLatencyMs: 1100 });
 		expect(pool.pools.low.id).toBe("low");
-		expect(pool.pools.low.minScore).toBe(18);
+		expect(pool.pools.low.members).toEqual({ kind: "scored", minScore: 18 });
 		expect(pool.pools.low.defaultEffort).toBe("low");
 		expect(pool.pools.low.effortOverrides).toEqual({ "glm-4.7-flash": "off" });
 		expect(pool.probe.timeoutMs).toBe(2500);

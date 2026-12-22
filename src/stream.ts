@@ -65,16 +65,18 @@ export function createPoolStreamSimple(engine: PoolRouterEngine) {
 				return;
 			}
 
-			const { config, tier } = resolved;
+			const { config, pool } = resolved;
+			const poolKey = pool.key;
+			const poolId = pool.id;
 			const sessionKey = options?.sessionId;
 			const tried = new Set<string>();
 			const requiresImage = contextHasImages(context);
-			let lastErrorText = `All models in pool "${config.virtualProviderName}/${config.pools[tier].id}" failed`;
+			let lastErrorText = `All models in pool "${config.virtualProviderName}/${poolId}" failed`;
 
 			while (true) {
 				let ordered: Awaited<ReturnType<PoolRouterEngine["waitAndGetOrderedCandidates"]>>;
 				try {
-					ordered = await engine.waitAndGetOrderedCandidates(config.virtualProviderName, tier, {
+					ordered = await engine.waitAndGetOrderedCandidates(config.virtualProviderName, poolKey, {
 						sessionKey,
 						requiresImage,
 						excludeModelIds: tried,
@@ -84,7 +86,7 @@ export function createPoolStreamSimple(engine: PoolRouterEngine) {
 					const aborted = Boolean(options?.signal?.aborted);
 					const msg =
 						tried.size > 0
-							? `${lastErrorText} (tried ${tried.size} model(s) in ${config.virtualProviderName}/${config.pools[tier].id})`
+							? `${lastErrorText} (tried ${tried.size} model(s) in ${config.virtualProviderName}/${poolId})`
 							: error instanceof Error
 								? error.message
 								: String(error);
@@ -153,7 +155,7 @@ export function createPoolStreamSimple(engine: PoolRouterEngine) {
 									{ ok: false, durationMs, error: errText },
 									config.blacklist,
 								);
-								engine.clearSticky(config.virtualProviderName, tier, sessionKey, candidate.modelId);
+								engine.clearSticky(config.virtualProviderName, poolKey, sessionKey, candidate.modelId);
 							}
 
 							if (!aborted && !forwarded) {
@@ -176,11 +178,11 @@ export function createPoolStreamSimple(engine: PoolRouterEngine) {
 								{ ok: true, ttftMs, durationMs },
 								config.blacklist,
 							);
-							engine.recordSticky(config.virtualProviderName, tier, sessionKey, candidate.modelId);
+							engine.recordSticky(config.virtualProviderName, poolKey, sessionKey, candidate.modelId);
 							engine.notifyRoute({
 								virtualProvider: config.virtualProviderName,
-								tier,
-								tierId: config.pools[tier].id,
+								poolKey,
+								poolId,
 								candidate,
 								sessionKey,
 							});
@@ -194,8 +196,8 @@ export function createPoolStreamSimple(engine: PoolRouterEngine) {
 							firstTokenAt = performance.now();
 							engine.notifyRoute({
 								virtualProvider: config.virtualProviderName,
-								tier,
-								tierId: config.pools[tier].id,
+								poolKey,
+								poolId,
 								candidate,
 								sessionKey,
 							});
@@ -214,7 +216,7 @@ export function createPoolStreamSimple(engine: PoolRouterEngine) {
 						{ ok: false, durationMs, error: fallbackErr.errorMessage },
 						config.blacklist,
 					);
-					engine.clearSticky(config.virtualProviderName, tier, sessionKey, candidate.modelId);
+					engine.clearSticky(config.virtualProviderName, poolKey, sessionKey, candidate.modelId);
 					if (!forwarded) continue;
 					outer.push({ type: "error", reason: "error", error: fallbackErr });
 					outer.end(fallbackErr);
@@ -232,7 +234,7 @@ export function createPoolStreamSimple(engine: PoolRouterEngine) {
 							{ ok: false, durationMs, error: errText },
 							config.blacklist,
 						);
-						engine.clearSticky(config.virtualProviderName, tier, sessionKey, candidate.modelId);
+						engine.clearSticky(config.virtualProviderName, poolKey, sessionKey, candidate.modelId);
 					}
 
 					if (!aborted && !forwarded) continue;

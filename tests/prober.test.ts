@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { type Api, type AssistantMessage, createAssistantMessageEventStream, type Model } from "@oh-my-pi/pi-ai";
-import { isFastTrackWinner, probeModelToolCall } from "../src/prober.ts";
-import type { RankedModelCandidate, TierPoolConfig } from "../src/types.ts";
+import { isFastTrackWinner, probeModel } from "../src/prober.ts";
+import type { PoolConfig, RankedModelCandidate } from "../src/types.ts";
 
 function makeModel(id: string): Model<Api> {
 	return {
@@ -42,13 +42,13 @@ function emptyAssistantMessage(model: Model<Api>, overrides: Partial<AssistantMe
 	};
 }
 
-describe("probeModelToolCall", () => {
+describe("probeModel", () => {
 	test("passes on valid ping tool call and disables/minimizes reasoning effort", async () => {
 		const model = makeModel("fast-tool-model");
 		let capturedDisableReasoning: boolean | undefined;
 		let capturedToolNames: string[] = [];
 
-		const outcome = await probeModelToolCall(model, {
+		const outcome = await probeModel(model, "tool-call", {
 			timeoutMs: 1000,
 			apiKey: "sk-test",
 			streamFn: (_m, context, options) => {
@@ -80,7 +80,7 @@ describe("probeModelToolCall", () => {
 
 	test("returns no-tool-call when model responds only with text", async () => {
 		const model = makeModel("text-only-model");
-		const outcome = await probeModelToolCall(model, {
+		const outcome = await probeModel(model, "tool-call", {
 			timeoutMs: 1000,
 			streamFn: () => {
 				const stream = createAssistantMessageEventStream();
@@ -103,7 +103,7 @@ describe("probeModelToolCall", () => {
 		const model = makeModel("hanging-model");
 		let signalAborted = false;
 
-		const outcome = await probeModelToolCall(model, {
+		const outcome = await probeModel(model, "tool-call", {
 			timeoutMs: 60,
 			streamFn: (_m, _ctx, options) => {
 				const stream = createAssistantMessageEventStream();
@@ -123,7 +123,7 @@ describe("probeModelToolCall", () => {
 
 	test("returns error when stream emits error event", async () => {
 		const model = makeModel("broken-model");
-		const outcome = await probeModelToolCall(model, {
+		const outcome = await probeModel(model, "tool-call", {
 			timeoutMs: 1000,
 			streamFn: () => {
 				const stream = createAssistantMessageEventStream();
@@ -144,10 +144,12 @@ describe("probeModelToolCall", () => {
 });
 
 describe("isFastTrackWinner", () => {
-	const tierCfg: TierPoolConfig = {
+	const poolCfg: PoolConfig = {
 		id: "high",
 		name: "high",
-		minScore: 30,
+		key: "high",
+		members: { kind: "scored", minScore: 30 },
+		probe: "tool-call",
 		include: [],
 		exclude: [],
 		effortOverrides: {},
@@ -159,7 +161,7 @@ describe("isFastTrackWinner", () => {
 	const topCandidate: RankedModelCandidate = {
 		modelId: "top",
 		model: makeModel("top"),
-		tier: "high",
+		poolKey: "high",
 		source: "ranked",
 		score: 55,
 		hasEffortOverride: false,
@@ -174,9 +176,9 @@ describe("isFastTrackWinner", () => {
 	};
 
 	test("accepts fast high-ranked pass and rejects slow or lower-ranked pass", () => {
-		expect(isFastTrackWinner(topCandidate, { status: "pass", latencyMs: 600, checkedAt: 1 }, tierCfg)).toBe(true);
-		expect(isFastTrackWinner(topCandidate, { status: "pass", latencyMs: 1500, checkedAt: 1 }, tierCfg)).toBe(false);
-		expect(isFastTrackWinner(midCandidate, { status: "pass", latencyMs: 400, checkedAt: 1 }, tierCfg)).toBe(false);
-		expect(isFastTrackWinner(topCandidate, { status: "timeout", latencyMs: 3000, checkedAt: 1 }, tierCfg)).toBe(false);
+		expect(isFastTrackWinner(topCandidate, { status: "pass", latencyMs: 600, checkedAt: 1 }, poolCfg)).toBe(true);
+		expect(isFastTrackWinner(topCandidate, { status: "pass", latencyMs: 1500, checkedAt: 1 }, poolCfg)).toBe(false);
+		expect(isFastTrackWinner(midCandidate, { status: "pass", latencyMs: 400, checkedAt: 1 }, poolCfg)).toBe(false);
+		expect(isFastTrackWinner(topCandidate, { status: "timeout", latencyMs: 3000, checkedAt: 1 }, poolCfg)).toBe(false);
 	});
 });

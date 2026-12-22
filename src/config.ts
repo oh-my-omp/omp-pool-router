@@ -14,11 +14,12 @@ import {
 	type ModelOverrideConfig,
 	type ModelRuleConfig,
 	type ParsedPoolRouterConfig,
+	type PoolConfig,
+	type PoolMembers,
 	type PoolProviderConfig,
-	type PoolTier,
+	type ProbeKind,
 	type ProviderOrigin,
 	type StaticModelConfig,
-	type TierPoolConfig,
 	toPiEffort,
 } from "./types.ts";
 
@@ -235,16 +236,33 @@ function parseFastTrack(raw: unknown, defaultMaxLatencyMs: number): FastTrackCon
 	};
 }
 
-function parseTierPool(tier: PoolTier, raw: unknown, virtualProviderName: string): TierPoolConfig {
+function parseMembers(rec: Record<string, unknown>, defaultMinScore: number, warnings: string[], owner: string): PoolMembers {
+	const kind = rec.members ?? "scored";
+	if (kind === "all") return { kind };
+	if (kind !== "scored") warnings.push(`poolRouter(${owner}): unknown members "${String(kind)}"; using "scored"`);
+	return { kind: "scored", minScore: asNumber(rec.minScore) ?? defaultMinScore };
+}
+
+function parseProbeKind(value: unknown, warnings: string[], owner: string): ProbeKind {
+	if (value === "text") return value;
+	if (value !== undefined && value !== "tool-call") {
+		warnings.push(`poolRouter(${owner}): unknown probe "${String(value)}"; using "tool-call"`);
+	}
+	return "tool-call";
+}
+
+function parsePool(key: string, raw: unknown, virtualProviderName: string, warnings: string[]): PoolConfig {
 	const rec = isRecord(raw) ? raw : {};
-	const defaultId = tier;
-	const id = asString(rec.id) ?? defaultId;
-	const defaultMinScore = tier === "high" ? DEFAULT_HIGH_MIN_SCORE : DEFAULT_LOW_MIN_SCORE;
-	const defaultFastTrackMs = tier === "high" ? DEFAULT_HIGH_FAST_TRACK_MS : DEFAULT_LOW_FAST_TRACK_MS;
+	const id = asString(rec.id) ?? key;
+	const owner = `${virtualProviderName}/${id}`;
+	const defaultMinScore = key === "high" ? DEFAULT_HIGH_MIN_SCORE : key === "low" ? DEFAULT_LOW_MIN_SCORE : 0;
+	const defaultFastTrackMs = key === "high" ? DEFAULT_HIGH_FAST_TRACK_MS : DEFAULT_LOW_FAST_TRACK_MS;
 	return {
+		key,
 		id,
 		name: asString(rec.name) ?? `${virtualProviderName} (${id})`,
-		minScore: asNumber(rec.minScore) ?? defaultMinScore,
+		members: parseMembers(rec, defaultMinScore, warnings, owner),
+		probe: parseProbeKind(rec.probe, warnings, owner),
 		defaultEffort: asEffort(rec.defaultEffort),
 		include: asStringArray(rec.include),
 		exclude: asStringArray(rec.exclude),
@@ -253,6 +271,23 @@ function parseTierPool(tier: PoolTier, raw: unknown, virtualProviderName: string
 		contextWindow: asPositiveNumber(rec.contextWindow) ?? DEFAULT_CONTEXT_WINDOW,
 		maxTokens: asPositiveNumber(rec.maxTokens) ?? DEFAULT_MAX_TOKENS,
 	};
+}
+
+function parsePools(rawPools: Record<string, unknown>, virtualProviderName: string, warnings: string[]): PoolProviderConfig["pools"] {
+	const pools: Record<"high" | "low", PoolConfig> & Record<string, PoolConfig> = {
+		high: parsePool("high", rawPools.high, virtualProviderName, warnings),
+		low: parsePool("low", rawPools.low, virtualProviderName, warnings),
+	};
+	for (const [key, raw] of Object.entries(rawPools)) {
+		if (key === "high" || key === "low") continue;
+		const pool = parsePool(key, raw, virtualProviderName, warnings);
+		if (Object.values(pools).some((other) => other.id === pool.id)) {
+			warnings.push(`poolRouter(${virtualProviderName}): duplicate pool id "${pool.id}" ignored`);
+			continue;
+		}
+		pools[key] = pool;
+	}
+	return pools;
 }
 
 function parseBlacklist(raw: unknown): BlacklistConfig {
@@ -313,10 +348,7 @@ function parseSinglePoolProvider(
 		models: parseStaticModels(providerRecord.models),
 		modelOverrides: parseModelOverrides(providerRecord.modelOverrides),
 		modelRules: parseModelRules(routerRecord.modelRules, warnings, sourceProviderName),
-		pools: {
-			high: parseTierPool("high", rawPools.high, effectiveVirtualName),
-			low: parseTierPool("low", rawPools.low, effectiveVirtualName),
-		},
+		pools: parsePools(rawPools, effectiveVirtualName, warnings),
 		probe: {
 			timeoutMs: asPositiveNumber(rawProbe.timeoutMs) ?? DEFAULT_PROBE_TIMEOUT_MS,
 		},

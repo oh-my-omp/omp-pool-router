@@ -45,6 +45,9 @@ providers:
           fastTrack:
             topN: 3
             maxLatencyMs: 1000
+        everything:
+          members: all
+          probe: text
       probe:
         timeoutMs: 3000
       blacklist:
@@ -53,6 +56,15 @@ providers:
         minSamples: 5
         cooldownHours: [6, 24, 72]
 ```
+
+## Declaring Pools
+
+`high` and `low` always exist. Any other key under `pools` adds a pool registered as `<provider>/<id>`. Each pool declares:
+
+- `members`: `scored` (default) or `all`. Scored pools are tiers: a model joins the one with the highest `minScore` it meets, and unscored models join none. An `all` pool takes every model the provider reports, whatever its score; only `exclude` removes models.
+- `probe`: `tool-call` (default) or `text`. A `text` pool accepts a model that answers a plain request with text, so models without tool calling qualify.
+
+Candidates of an `all` pool are ordered by error rate and latency.
 
 ## Slash Command
 

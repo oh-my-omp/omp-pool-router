@@ -95,11 +95,10 @@ function getOrCreateRuntime(
 }
 
 function buildPlaceholderModelConfigs(pool: PoolProviderConfig): ProviderModelConfig[] {
-	return (["high", "low"] as const).map((tier) => {
-		const tierCfg = pool.pools[tier];
+	return Object.values(pool.pools).map((poolCfg) => {
 		return {
-			id: tierCfg.id,
-			name: tierCfg.name,
+			id: poolCfg.id,
+			name: poolCfg.name,
 			api: POOL_ROUTER_API,
 			reasoning: true,
 			thinking: {
@@ -108,8 +107,8 @@ function buildPlaceholderModelConfigs(pool: PoolProviderConfig): ProviderModelCo
 			},
 			input: ["text", "image"],
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-			contextWindow: tierCfg.contextWindow,
-			maxTokens: tierCfg.maxTokens,
+			contextWindow: poolCfg.contextWindow,
+			maxTokens: poolCfg.maxTokens,
 		};
 	});
 }
@@ -152,10 +151,10 @@ export function createPoolRouterExtension(overrides: PoolRouterExtensionOverride
 				ctx.ui.setStatus(STATUS_KEY, undefined);
 				return;
 			}
-			const last = runtime.engine.getLastRoute(resolved.config.virtualProviderName, resolved.tier);
+			const last = runtime.engine.getLastRoute(resolved.config.virtualProviderName, resolved.pool.key);
 			const text = last
-				? `${last.virtualProvider}/${last.tierId} -> ${last.candidate.modelId}`
-				: `${resolved.config.virtualProviderName}/${resolved.config.pools[resolved.tier].id}`;
+				? `${last.virtualProvider}/${last.poolId} -> ${last.candidate.modelId}`
+				: `${resolved.config.virtualProviderName}/${currentModel.id}`;
 			ctx.ui.setStatus(STATUS_KEY, text);
 		};
 

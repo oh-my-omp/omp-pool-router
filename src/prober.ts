@@ -7,7 +7,7 @@ import {
 	streamSimple,
 	type Tool,
 } from "@oh-my-pi/pi-ai";
-import { type ProbeOutcome, type RankedModelCandidate, type TierPoolConfig, toPiEffort } from "./types.ts";
+import { type PoolConfig, type ProbeKind, type ProbeOutcome, type RankedModelCandidate, toPiEffort } from "./types.ts";
 
 export type StreamSimpleFn = (model: Model<Api>, context: Context, options?: SimpleStreamOptions) => AssistantMessageEventStream;
 
@@ -27,7 +27,10 @@ const PING_TOOL: Tool = {
 	},
 };
 
-function buildProbeContext(): Context {
+function buildProbeContext(kind: ProbeKind): Context {
+	if (kind === "text") {
+		return { messages: [{ role: "user", content: "hello", timestamp: Date.now() }] };
+	}
 	return {
 		systemPrompt: ["Call the ping tool immediately with no explanation."],
 		messages: [
@@ -41,7 +44,8 @@ function buildProbeContext(): Context {
 	};
 }
 
-export async function probeModelToolCall(model: Model<Api>, options: ProbeModelOptions): Promise<ProbeOutcome> {
+export async function probeModel(model: Model<Api>, kind: ProbeKind, options: ProbeModelOptions): Promise<ProbeOutcome> {
+	const emptyStatus = kind === "text" ? "no-text" : "no-tool-call";
 	const startedAt = performance.now();
 	const controller = new AbortController();
 	let timedOut = false;
@@ -50,7 +54,7 @@ export async function probeModelToolCall(model: Model<Api>, options: ProbeModelO
 
 	const runProbe = async (): Promise<ProbeOutcome> => {
 		try {
-			const stream = streamFn(model, buildProbeContext(), {
+			const stream = streamFn(model, buildProbeContext(kind), {
 				apiKey: options.apiKey,
 				signal: controller.signal,
 				disableReasoning: true,
@@ -60,17 +64,20 @@ export async function probeModelToolCall(model: Model<Api>, options: ProbeModelO
 
 			for await (const event of stream) {
 				if (timedOut) break;
-				if (event.type === "toolcall_end") {
+				const answered = kind === "text" ? event.type === "text_delta" && event.delta.trim().length > 0 : event.type === "toolcall_end";
+				if (answered) {
 					const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
 					controller.abort();
 					return { status: "pass", latencyMs, checkedAt: Date.now() };
 				}
 				if (event.type === "done") {
 					const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
-					const hasToolCall = event.message.content.some((block) => block.type === "toolCall");
-					return hasToolCall
+					const hasAnswer = event.message.content.some((block) =>
+						kind === "text" ? block.type === "text" && block.text.trim().length > 0 : block.type === "toolCall",
+					);
+					return hasAnswer
 						? { status: "pass", latencyMs, checkedAt: Date.now() }
-						: { status: "no-tool-call", latencyMs, checkedAt: Date.now() };
+						: { status: emptyStatus, latencyMs, checkedAt: Date.now() };
 				}
 				if (event.type === "error") {
 					const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
@@ -90,7 +97,7 @@ export async function probeModelToolCall(model: Model<Api>, options: ProbeModelO
 			if (timedOut) {
 				return { status: "timeout", latencyMs, checkedAt: Date.now() };
 			}
-			return { status: "no-tool-call", latencyMs, checkedAt: Date.now() };
+			return { status: emptyStatus, latencyMs, checkedAt: Date.now() };
 		} catch (error) {
 			const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
 			if (timedOut) {
@@ -123,14 +130,15 @@ export async function probeModelToolCall(model: Model<Api>, options: ProbeModelO
 	return outcome;
 }
 
-export function isFastTrackWinner(candidate: RankedModelCandidate, outcome: ProbeOutcome, tierCfg: TierPoolConfig): boolean {
+export function isFastTrackWinner(candidate: RankedModelCandidate, outcome: ProbeOutcome, poolCfg: PoolConfig): boolean {
 	if (outcome.status !== "pass") return false;
-	if (outcome.latencyMs > tierCfg.fastTrack.maxLatencyMs) return false;
-	if (tierCfg.fastTrack.minScore !== undefined) {
-		return candidate.score !== null && candidate.score >= tierCfg.fastTrack.minScore;
+	if (outcome.latencyMs > poolCfg.fastTrack.maxLatencyMs) return false;
+	if (candidate.source === "all") return true;
+	if (poolCfg.fastTrack.minScore !== undefined) {
+		return candidate.score !== null && candidate.score >= poolCfg.fastTrack.minScore;
 	}
-	if (tierCfg.fastTrack.topN !== undefined) {
-		return candidate.rankPosition <= tierCfg.fastTrack.topN;
+	if (poolCfg.fastTrack.topN !== undefined) {
+		return candidate.rankPosition <= poolCfg.fastTrack.topN;
 	}
 	return false;
 }

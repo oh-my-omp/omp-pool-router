@@ -266,3 +266,84 @@ describe("PoolRouterEngine + createPoolStreamSimple", () => {
 		store.close();
 	});
 });
+
+describe("text-probed pool routing", () => {
+	test("routes to a text-only model that fails the tool-call probe", async () => {
+		const store = createTempStore();
+		const pool = parseModelsYamlForPoolRouter(
+			`${baseYaml.replace("      probe:", "        anything: { members: all, probe: text }\n      probe:")}`,
+		).pools[0]!;
+		const engine = new PoolRouterEngine({
+			pools: [pool],
+			store,
+			modelCatalog: () => testCatalog,
+			discoverModels: async () => [{ id: "text-only" }],
+			streamFn: (model, context) => {
+				const stream = createAssistantMessageEventStream();
+				queueMicrotask(() => {
+					if (context.tools?.length) {
+						const error = { ...makeAssistant(model, "", "error"), errorMessage: "tool use is not supported" };
+						stream.push({ type: "error", reason: "error", error });
+						stream.end(error);
+						return;
+					}
+					const message = makeAssistant(model, "你好");
+					stream.push({ type: "done", reason: "stop", message });
+					stream.end(message);
+				});
+				return stream;
+			},
+		});
+
+		const result = await createPoolStreamSimple(engine)(makePlaceholderModel("acme", "anything"), {
+			messages: [{ role: "user", content: "hello", timestamp: Date.now() }],
+		}).result();
+
+		expect(result.model).toBe("text-only");
+		expect(result.content).toEqual([{ type: "text", text: "你好" }]);
+		store.close();
+	});
+
+	test("lifts a ban when the model passes any of its probes", async () => {
+		const store = createTempStore();
+		const pool = parseModelsYamlForPoolRouter(
+			baseYaml.replace("      probe:", "        anything: { members: all, probe: text }\n        tools: { members: all }\n      probe:"),
+		).pools[0]!;
+		store.recordRequestResult(
+			"acme",
+			"text-only",
+			{ ok: false, error: "boom", durationMs: 1, at: Date.now() - 7 * 3_600_000 },
+			{ ...pool.blacklist, consecutiveFailures: 1 },
+		);
+		expect(store.getBlacklistState("acme", "text-only").kind).toBe("half-open");
+		const engine = new PoolRouterEngine({
+			pools: [pool],
+			store,
+			modelCatalog: () => testCatalog,
+			discoverModels: async () => [{ id: "text-only" }],
+			streamFn: (model, context) => {
+				const stream = createAssistantMessageEventStream();
+				queueMicrotask(() => {
+					if (context.tools?.length) {
+						const error = { ...makeAssistant(model, "", "error"), errorMessage: "tool use is not supported" };
+						stream.push({ type: "error", reason: "error", error });
+						stream.end(error);
+						return;
+					}
+					const message = makeAssistant(model, "ok");
+					setTimeout(() => {
+						stream.push({ type: "done", reason: "stop", message });
+						stream.end(message);
+					}, 5);
+				});
+				return stream;
+			},
+		});
+
+		engine.startStartupProbes();
+		await engine.waitForAllProbes();
+
+		expect(store.getBlacklistState("acme", "text-only", Date.now()).kind).toBe("active");
+		store.close();
+	});
+});

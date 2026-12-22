@@ -1,10 +1,18 @@
 import type { Api, Model } from "@oh-my-pi/pi-ai";
 import { resolveConfigValue } from "./config.ts";
 import { discoverPoolModels } from "./discovery.ts";
-import { isFastTrackWinner, probeModelToolCall, type StreamSimpleFn } from "./prober.ts";
+import { isFastTrackWinner, probeModel, type StreamSimpleFn } from "./prober.ts";
 import type { PoolStateStore } from "./state-store.ts";
 import { assignModelPools } from "./tiering.ts";
-import type { DiscoveredModelHint, ModelCatalogSource, PoolProviderConfig, PoolTier, ProbeOutcome, RankedModelCandidate } from "./types.ts";
+import type {
+	DiscoveredModelHint,
+	ModelCatalogSource,
+	PoolConfig,
+	PoolProviderConfig,
+	ProbeKind,
+	ProbeOutcome,
+	RankedModelCandidate,
+} from "./types.ts";
 
 interface Deferred {
 	readonly promise: Promise<void>;
@@ -21,8 +29,8 @@ function createDeferred(): Deferred {
 
 export interface RouteDecision {
 	readonly virtualProvider: string;
-	readonly tier: PoolTier;
-	readonly tierId: string;
+	readonly poolKey: string;
+	readonly poolId: string;
 	readonly candidate: RankedModelCandidate;
 	readonly sessionKey?: string;
 }
@@ -33,9 +41,9 @@ export interface ProviderProbeSnapshot {
 	readonly discoveredCount: number;
 	readonly unrankedCount: number;
 	readonly lastError: string | null;
-	readonly candidates: Readonly<Record<PoolTier, readonly RankedModelCandidate[]>>;
-	readonly probeResults: ReadonlyMap<string, ProbeOutcome>;
-	readonly fastTrackWinners: Readonly<Record<PoolTier, string | undefined>>;
+	readonly candidates: ReadonlyMap<string, readonly RankedModelCandidate[]>;
+	readonly probeResults: Readonly<Record<ProbeKind, ReadonlyMap<string, ProbeOutcome>>>;
+	readonly fastTrackWinners: ReadonlyMap<string, string>;
 }
 
 interface ProviderRuntimeState {
@@ -45,10 +53,10 @@ interface ProviderRuntimeState {
 	discoveredCount: number;
 	unrankedCount: number;
 	lastError: string | null;
-	candidates: Record<PoolTier, readonly RankedModelCandidate[]>;
-	probeResults: Map<string, ProbeOutcome>;
-	fastTrackWinners: Record<PoolTier, string | undefined>;
-	tierReady: Record<PoolTier, Deferred>;
+	candidates: ReadonlyMap<string, readonly RankedModelCandidate[]>;
+	probeResults: Record<ProbeKind, Map<string, ProbeOutcome>>;
+	fastTrackWinners: Map<string, string>;
+	poolReady: Map<string, Deferred>;
 	allSettled: Deferred;
 	activeProbeRun: Promise<void> | null;
 }
@@ -81,6 +89,14 @@ function awaitAbortable(promise: Promise<void>, signal?: AbortSignal): Promise<v
 			},
 		);
 	});
+}
+
+function emptyProbeResults(): Record<ProbeKind, Map<string, ProbeOutcome>> {
+	return { "tool-call": new Map(), text: new Map() };
+}
+
+function pendingPools(config: PoolProviderConfig): Map<string, Deferred> {
+	return new Map(Object.keys(config.pools).map((key) => [key, createDeferred()]));
 }
 
 export class PoolRouterEngine {
@@ -118,10 +134,10 @@ export class PoolRouterEngine {
 			discoveredCount: 0,
 			unrankedCount: 0,
 			lastError: null,
-			candidates: { high: [], low: [] },
-			probeResults: new Map(),
-			fastTrackWinners: { high: undefined, low: undefined },
-			tierReady: { high: createDeferred(), low: createDeferred() },
+			candidates: new Map(),
+			probeResults: emptyProbeResults(),
+			fastTrackWinners: new Map(),
+			poolReady: pendingPools(config),
 			allSettled: createDeferred(),
 			activeProbeRun: null,
 		};
@@ -151,12 +167,12 @@ export class PoolRouterEngine {
 	}
 
 	notifyRoute(decision: RouteDecision): void {
-		this.#lastRouteByPool.set(`${decision.virtualProvider}/${decision.tier}`, decision);
+		this.#lastRouteByPool.set(`${decision.virtualProvider}/${decision.poolKey}`, decision);
 		for (const listener of this.#routeListeners) listener(decision);
 	}
 
-	getLastRoute(virtualProvider: string, tier: PoolTier): RouteDecision | undefined {
-		return this.#lastRouteByPool.get(`${virtualProvider}/${tier}`);
+	getLastRoute(virtualProvider: string, poolKey: string): RouteDecision | undefined {
+		return this.#lastRouteByPool.get(`${virtualProvider}/${poolKey}`);
 	}
 
 	getPools(): readonly PoolProviderConfig[] {
@@ -166,12 +182,11 @@ export class PoolRouterEngine {
 	resolvePlaceholder(
 		virtualProvider: string,
 		placeholderId: string,
-	): { readonly config: PoolProviderConfig; readonly tier: PoolTier } | undefined {
+	): { readonly config: PoolProviderConfig; readonly pool: PoolConfig } | undefined {
 		const state = this.#states.get(virtualProvider);
 		if (!state) return undefined;
-		if (state.config.pools.high.id === placeholderId) return { config: state.config, tier: "high" };
-		if (state.config.pools.low.id === placeholderId) return { config: state.config, tier: "low" };
-		return undefined;
+		const pool = Object.values(state.config.pools).find((cfg) => cfg.id === placeholderId);
+		return pool ? { config: state.config, pool } : undefined;
 	}
 
 	resolveApiKey(config: PoolProviderConfig): string | undefined {
@@ -187,8 +202,11 @@ export class PoolRouterEngine {
 			unrankedCount: state.unrankedCount,
 			lastError: state.lastError,
 			candidates: state.candidates,
-			probeResults: new Map(state.probeResults),
-			fastTrackWinners: { ...state.fastTrackWinners },
+			probeResults: {
+				"tool-call": new Map(state.probeResults["tool-call"]),
+				text: new Map(state.probeResults.text),
+			},
+			fastTrackWinners: new Map(state.fastTrackWinners),
 		}));
 	}
 
@@ -216,9 +234,9 @@ export class PoolRouterEngine {
 		state.probeStarted = true;
 		state.probing = true;
 		state.lastError = null;
-		state.probeResults = new Map();
-		state.fastTrackWinners = { high: undefined, low: undefined };
-		state.tierReady = { high: createDeferred(), low: createDeferred() };
+		state.probeResults = emptyProbeResults();
+		state.fastTrackWinners = new Map();
+		state.poolReady = pendingPools(state.config);
 		state.allSettled = createDeferred();
 
 		const run = this.#executeProbeRun(state);
@@ -233,42 +251,61 @@ export class PoolRouterEngine {
 			state.discoveredCount = discovered.length;
 
 			const assigned = assignModelPools(config, discovered, catalog, this.#env);
-			state.candidates = { high: assigned.high, low: assigned.low };
+			state.candidates = assigned.pools;
 			state.unrankedCount = assigned.unrankedIds.length;
 
-			const uniqueToProbe = new Map<string, { candidate: RankedModelCandidate; tiers: PoolTier[] }>();
+			const uniqueToProbe = new Map<string, { candidate: RankedModelCandidate; kind: ProbeKind; pools: PoolConfig[] }>();
 			const now = Date.now();
-			for (const tier of ["high", "low"] as const) {
-				for (const candidate of state.candidates[tier]) {
+			for (const pool of Object.values(config.pools)) {
+				const kind = pool.probe;
+				for (const candidate of state.candidates.get(pool.key) ?? []) {
 					const banState = this.#store.getBlacklistState(config.virtualProviderName, candidate.modelId, now);
 					if (banState.kind === "blocked") continue;
-					const existing = uniqueToProbe.get(candidate.modelId);
+					const key = `${kind}:${candidate.modelId}`;
+					const existing = uniqueToProbe.get(key);
 					if (existing) {
-						existing.tiers.push(tier);
+						existing.pools.push(pool);
 					} else {
-						uniqueToProbe.set(candidate.modelId, { candidate, tiers: [tier] });
+						uniqueToProbe.set(key, { candidate, kind, pools: [pool] });
 					}
 				}
 			}
 
 			const apiKey = this.resolveApiKey(config);
 
+			const unsettled = new Map<string, { remaining: number; passed: boolean }>();
+			for (const { candidate } of uniqueToProbe.values()) {
+				const entry = unsettled.get(candidate.modelId);
+				if (entry) entry.remaining++;
+				else unsettled.set(candidate.modelId, { remaining: 1, passed: false });
+			}
+			const settle = (modelId: string, outcome: ProbeOutcome): void => {
+				const entry = unsettled.get(modelId);
+				if (!entry) return;
+				entry.remaining--;
+				const passed = outcome.status === "pass";
+				entry.passed ||= passed;
+				if (passed || (entry.remaining === 0 && !entry.passed)) {
+					this.#store.recordProbeResult(config.virtualProviderName, modelId, outcome, config.blacklist);
+				}
+			};
+
 			await Promise.allSettled(
-				[...uniqueToProbe.values()].map(async ({ candidate, tiers }) => {
-					const outcome = await probeModelToolCall(candidate.model, {
+				[...uniqueToProbe.values()].map(async ({ candidate, kind, pools }) => {
+					const outcome = await probeModel(candidate.model, kind, {
 						timeoutMs: config.probe.timeoutMs,
 						apiKey,
 						streamFn: this.#streamFn,
 					});
-					state.probeResults.set(candidate.modelId, outcome);
-					this.#store.recordProbeResult(config.virtualProviderName, candidate.modelId, outcome, config.blacklist);
+					state.probeResults[kind].set(candidate.modelId, outcome);
+					settle(candidate.modelId, outcome);
 
-					for (const tier of tiers) {
-						const tierCandidate = state.candidates[tier].find((item) => item.modelId === candidate.modelId);
-						if (!tierCandidate) continue;
-						if (state.fastTrackWinners[tier] === undefined && isFastTrackWinner(tierCandidate, outcome, config.pools[tier])) {
-							state.fastTrackWinners[tier] = tierCandidate.modelId;
-							state.tierReady[tier].resolve();
+					for (const pool of pools) {
+						const poolCandidate = state.candidates.get(pool.key)?.find((item) => item.modelId === candidate.modelId);
+						if (!poolCandidate) continue;
+						if (!state.fastTrackWinners.has(pool.key) && isFastTrackWinner(poolCandidate, outcome, pool)) {
+							state.fastTrackWinners.set(pool.key, poolCandidate.modelId);
+							state.poolReady.get(pool.key)?.resolve();
 						}
 					}
 				}),
@@ -281,20 +318,19 @@ export class PoolRouterEngine {
 			});
 		} finally {
 			state.probing = false;
-			state.tierReady.high.resolve();
-			state.tierReady.low.resolve();
+			for (const ready of state.poolReady.values()) ready.resolve();
 			state.allSettled.resolve();
 		}
 	}
 
-	recordSticky(virtualProvider: string, tier: PoolTier, sessionKey: string | undefined, modelId: string): void {
+	recordSticky(virtualProvider: string, poolKey: string, sessionKey: string | undefined, modelId: string): void {
 		if (!sessionKey) return;
-		this.#stickyBySession.set(`${virtualProvider}|${tier}|${sessionKey}`, modelId);
+		this.#stickyBySession.set(`${virtualProvider}|${poolKey}|${sessionKey}`, modelId);
 	}
 
-	clearSticky(virtualProvider: string, tier: PoolTier, sessionKey: string | undefined, modelId?: string): void {
+	clearSticky(virtualProvider: string, poolKey: string, sessionKey: string | undefined, modelId?: string): void {
 		if (!sessionKey) return;
-		const key = `${virtualProvider}|${tier}|${sessionKey}`;
+		const key = `${virtualProvider}|${poolKey}|${sessionKey}`;
 		if (modelId === undefined || this.#stickyBySession.get(key) === modelId) {
 			this.#stickyBySession.delete(key);
 		}
@@ -302,7 +338,7 @@ export class PoolRouterEngine {
 
 	async waitAndGetOrderedCandidates(
 		virtualProvider: string,
-		tier: PoolTier,
+		poolKey: string,
 		options: {
 			readonly sessionKey?: string;
 			readonly requiresImage?: boolean;
@@ -318,36 +354,42 @@ export class PoolRouterEngine {
 			this.#launchProbeRun(state);
 		}
 
-		await awaitAbortable(state.tierReady[tier].promise, options.signal);
+		const pool = state.config.pools[poolKey];
+		const ready = state.poolReady.get(poolKey);
+		if (!pool || !ready) {
+			throw new Error(`Pool "${virtualProvider}/${poolKey}" is not registered`);
+		}
+
+		await awaitAbortable(ready.promise, options.signal);
 
 		const now = Date.now();
-		const tierCandidates = state.candidates[tier];
-		const passing = tierCandidates.filter((candidate) => {
+		const poolCandidates = state.candidates.get(poolKey) ?? [];
+		const probeResults = state.probeResults[pool.probe];
+		const passing = poolCandidates.filter((candidate) => {
 			if (options.excludeModelIds?.has(candidate.modelId)) return false;
-			const outcome = state.probeResults.get(candidate.modelId);
+			const outcome = probeResults.get(candidate.modelId);
 			if (outcome?.status !== "pass") return false;
 			const banState = this.#store.getBlacklistState(virtualProvider, candidate.modelId, now);
 			return banState.kind !== "blocked";
 		});
 
 		if (passing.length === 0) {
-			const total = tierCandidates.length;
+			const total = poolCandidates.length;
 			let timedOut = 0;
 			let failed = 0;
 			let blacklisted = 0;
-			for (const candidate of tierCandidates) {
+			for (const candidate of poolCandidates) {
 				if (this.#store.getBlacklistState(virtualProvider, candidate.modelId, now).kind === "blocked") {
 					blacklisted++;
 					continue;
 				}
-				const outcome = state.probeResults.get(candidate.modelId);
+				const outcome = probeResults.get(candidate.modelId);
 				if (outcome?.status === "timeout") timedOut++;
 				else if (outcome && outcome.status !== "pass") failed++;
 			}
-			const tierId = state.config.pools[tier].id;
 			const extra = state.lastError ? ` (discovery/probe error: ${state.lastError})` : "";
 			throw new Error(
-				`Pool "${virtualProvider}/${tierId}" has no available models (candidates: ${total}, timed out: ${timedOut}, probe failed: ${failed}, blacklisted: ${blacklisted})${extra}`,
+				`Pool "${virtualProvider}/${pool.id}" has no available models (candidates: ${total}, timed out: ${timedOut}, probe failed: ${failed}, blacklisted: ${blacklisted})${extra}`,
 			);
 		}
 
@@ -356,14 +398,14 @@ export class PoolRouterEngine {
 				? passing.filter((c) => c.model.input.includes("image"))
 				: passing;
 
-		const stickyKey = options.sessionKey ? `${virtualProvider}|${tier}|${options.sessionKey}` : undefined;
+		const stickyKey = options.sessionKey ? `${virtualProvider}|${poolKey}|${options.sessionKey}` : undefined;
 		const stickyModelId = stickyKey ? this.#stickyBySession.get(stickyKey) : undefined;
-		const fastTrackId = state.fastTrackWinners[tier];
+		const fastTrackId = state.fastTrackWinners.get(poolKey);
 
 		const weightedScore = (candidate: RankedModelCandidate): number => {
 			const baseRankScore = candidate.score ?? 0;
 			const metrics = this.#store.getMetrics(virtualProvider, candidate.modelId, state.config.blacklist.windowSize);
-			const probe = state.probeResults.get(candidate.modelId);
+			const probe = probeResults.get(candidate.modelId);
 			const errorPenalty = metrics ? metrics.errorRate * 25 : 0;
 			const latencyMs = metrics?.avgTtftMs ?? (probe?.status === "pass" ? probe.latencyMs : 1000);
 			const latencyPenalty = Math.min(5, latencyMs / 1500);
