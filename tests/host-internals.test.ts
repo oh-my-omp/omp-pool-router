@@ -78,6 +78,35 @@ describe("host modules and members the production code calls", () => {
 });
 
 describe("the real host extension loader", () => {
+	test("registers every declared pool id as a selectable model", async () => {
+		const dir = tempDir();
+		const modelsPath = path.join(dir, "models.yml");
+		fs.writeFileSync(
+			modelsPath,
+			`
+providers:
+  local-pool:
+    baseUrl: http://127.0.0.1:9/v1
+    api: openai-completions
+    poolRouter:
+      provider: local
+      pools:
+        anything: { members: all, probe: text }
+        extra: { id: renamed, minScore: 5 }
+`,
+		);
+		const runtime = new ExtensionRuntime();
+		const factory = createPoolRouterExtension({ modelsPath, stateDir: path.join(dir, "state"), modelCatalog: () => [] });
+		await loadExtensionFromFactory(factory, dir, new EventBus(), runtime, "omp-pool-router");
+
+		expect(runtime.pendingProviderRegistrations.flatMap(({ config }) => config.models?.map((model) => model.id))).toEqual([
+			"high",
+			"low",
+			"anything",
+			"renamed",
+		]);
+	});
+
 	test("queues one router provider per configured pool and binds the pool-router command and session hooks", async () => {
 		const dir = tempDir();
 		const modelsPath = path.join(dir, "models.yml");

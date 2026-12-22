@@ -45,6 +45,9 @@ providers:
           fastTrack:
             topN: 3
             maxLatencyMs: 1000
+        everything:
+          members: all
+          probe: text
       probe:
         timeoutMs: 3000
       blacklist:
@@ -53,6 +56,15 @@ providers:
         minSamples: 5
         cooldownHours: [6, 24, 72]
 ```
+
+## 声明模型池
+
+`high` 和 `low` 总是存在。`pools` 下任何其他键都会新增一个池，注册为 `<provider>/<id>`。每个池声明：
+
+- `members`：`scored`（默认）或 `all`。评分池按档位划分：模型进入它达到的最高 `minScore` 那一档，没有评分的模型不进任何一档。`all` 池收入渠道报告的全部模型，不看评分，只有 `exclude` 能剔除。
+- `probe`：`tool-call`（默认）或 `text`。`text` 池只要求模型对一条纯文本请求返回文字，所以不支持工具调用的模型也能入选。
+
+`all` 池的候选按错误率和延迟排序。
 
 ## 斜杠命令
 
