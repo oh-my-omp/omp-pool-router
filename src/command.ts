@@ -1,7 +1,7 @@
 import type { ExtensionCommandContext } from "@oh-my-pi/pi-coding-agent";
 import { tr } from "../omomp-shared/i18n.ts";
 import type { PoolRouterEngine, ProviderProbeSnapshot } from "./router.ts";
-import type { PoolTier } from "./types.ts";
+import { configuredPools, PROBE_KIND_BY_TIER } from "./types.ts";
 
 function formatDurationMs(ms: number | null): string {
 	if (ms === null) return "-";
@@ -45,8 +45,7 @@ function formatSingleProvider(engine: PoolRouterEngine, snap: ProviderProbeSnaps
 		lines.push(`  error: ${snap.lastError}`);
 	}
 
-	for (const tier of ["high", "low"] as const satisfies readonly PoolTier[]) {
-		const tierCfg = config.pools[tier];
+	for (const { tier, tierCfg } of configuredPools(config)) {
 		const candidates = snap.candidates[tier];
 		const lastRoute = engine.getLastRoute(config.virtualProviderName, tier);
 		const fastWinner = snap.fastTrackWinners[tier];
@@ -54,11 +53,11 @@ function formatSingleProvider(engine: PoolRouterEngine, snap: ProviderProbeSnaps
 		const routedText = lastRoute ? ` active=${lastRoute.candidate.modelId}` : "";
 		const fastText = fastWinner ? ` fastTrack=${fastWinner}` : "";
 		lines.push(
-			`  pool ${config.virtualProviderName}/${tierCfg.id} (minScore>=${tierCfg.minScore}, defaultEffort=${effortText}${fastText}${routedText}): ${candidates.length} candidate(s)`,
+			`  pool ${config.virtualProviderName}/${tierCfg.id} (${tier === "translate" ? "all models" : `minScore>=${tierCfg.minScore}`}, defaultEffort=${effortText}${fastText}${routedText}): ${candidates.length} candidate(s)`,
 		);
 
 		for (const candidate of candidates) {
-			const probe = snap.probeResults.get(candidate.modelId);
+			const probe = snap.probeResults[PROBE_KIND_BY_TIER[tier]].get(candidate.modelId);
 			const metrics = engine.store.getMetrics(config.virtualProviderName, candidate.modelId, config.blacklist.windowSize);
 			const banState = engine.store.getBlacklistState(config.virtualProviderName, candidate.modelId, now);
 			const probeText = probe
@@ -74,7 +73,7 @@ function formatSingleProvider(engine: PoolRouterEngine, snap: ProviderProbeSnaps
 					: banState.kind === "half-open"
 						? " [HALF-OPEN]"
 						: "";
-			const scoreText = candidate.score !== null ? candidate.score.toFixed(1) : "manual";
+			const scoreText = candidate.score !== null ? candidate.score.toFixed(1) : candidate.source === "all" ? "-" : "manual";
 			const effortTag = candidate.configuredEffort ? ` effort=${candidate.configuredEffort}` : "";
 			const metricsText =
 				metrics && metrics.totalRequests > 0

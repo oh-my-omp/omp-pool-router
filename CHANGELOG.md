@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- An optional `translate` pool that holds every model the provider reports, without catalog scoring, and accepts models that answer with text instead of requiring a tool call.
+
 ## [0.3.1] - 2026-12-15
 
 ### Fixed

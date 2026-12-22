@@ -45,6 +45,9 @@ providers:
           fastTrack:
             topN: 3
             maxLatencyMs: 1000
+        translate:
+          id: translate
+          exclude: []
       probe:
         timeoutMs: 3000
       blacklist:
@@ -53,6 +56,10 @@ providers:
         minSamples: 5
         cooldownHours: [6, 24, 72]
 ```
+
+## Translation Pool
+
+`pools.translate` is optional; declaring it registers `<provider>/translate`. Every model the provider reports is a candidate, whatever its catalog score or whether it has one; only `exclude` removes models. A model is usable when it answers a plain translation request with text, so models without tool calling qualify. Candidates are ordered by error rate and latency. Bind it to the thinking translator with `modelRoles.omp-thinking-translator: <provider>/translate`.
 
 ## Slash Command
 

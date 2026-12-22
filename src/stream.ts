@@ -66,10 +66,11 @@ export function createPoolStreamSimple(engine: PoolRouterEngine) {
 			}
 
 			const { config, tier } = resolved;
+			const tierId = placeholderModel.id;
 			const sessionKey = options?.sessionId;
 			const tried = new Set<string>();
 			const requiresImage = contextHasImages(context);
-			let lastErrorText = `All models in pool "${config.virtualProviderName}/${config.pools[tier].id}" failed`;
+			let lastErrorText = `All models in pool "${config.virtualProviderName}/${tierId}" failed`;
 
 			while (true) {
 				let ordered: Awaited<ReturnType<PoolRouterEngine["waitAndGetOrderedCandidates"]>>;
@@ -84,7 +85,7 @@ export function createPoolStreamSimple(engine: PoolRouterEngine) {
 					const aborted = Boolean(options?.signal?.aborted);
 					const msg =
 						tried.size > 0
-							? `${lastErrorText} (tried ${tried.size} model(s) in ${config.virtualProviderName}/${config.pools[tier].id})`
+							? `${lastErrorText} (tried ${tried.size} model(s) in ${config.virtualProviderName}/${tierId})`
 							: error instanceof Error
 								? error.message
 								: String(error);
@@ -180,7 +181,7 @@ export function createPoolStreamSimple(engine: PoolRouterEngine) {
 							engine.notifyRoute({
 								virtualProvider: config.virtualProviderName,
 								tier,
-								tierId: config.pools[tier].id,
+								tierId,
 								candidate,
 								sessionKey,
 							});
@@ -195,7 +196,7 @@ export function createPoolStreamSimple(engine: PoolRouterEngine) {
 							engine.notifyRoute({
 								virtualProvider: config.virtualProviderName,
 								tier,
-								tierId: config.pools[tier].id,
+								tierId,
 								candidate,
 								sessionKey,
 							});

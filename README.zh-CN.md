@@ -45,6 +45,9 @@ providers:
           fastTrack:
             topN: 3
             maxLatencyMs: 1000
+        translate:
+          id: translate
+          exclude: []
       probe:
         timeoutMs: 3000
       blacklist:
@@ -53,6 +56,10 @@ providers:
         minSamples: 5
         cooldownHours: [6, 24, 72]
 ```
+
+## 翻译池
+
+`pools.translate` 可选，声明后注册 `<provider>/translate`。渠道报告的每个模型都是候选，不看目录评分，也不要求有评分，只有 `exclude` 能剔除。模型对一条纯文本翻译请求返回文字即可用，所以不支持工具调用的模型也能入选。候选按错误率和延迟排序。用 `modelRoles.omp-thinking-translator: <provider>/translate` 把它绑定给思考翻译器。
 
 ## 斜杠命令
 

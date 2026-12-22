@@ -11,7 +11,7 @@ import type { StreamSimpleFn } from "./src/prober.ts";
 import { PoolRouterEngine } from "./src/router.ts";
 import { PoolStateStore } from "./src/state-store.ts";
 import { createPoolStreamSimple } from "./src/stream.ts";
-import { type DiscoveredModelHint, type ModelCatalogSource, type PoolProviderConfig, toPiEffort } from "./src/types.ts";
+import { configuredPools, type DiscoveredModelHint, type ModelCatalogSource, type PoolProviderConfig, toPiEffort } from "./src/types.ts";
 
 export const POOL_ROUTER_API = "omp-pool-router" as Api;
 const PLUGIN_NAME = manifest.name;
@@ -95,8 +95,7 @@ function getOrCreateRuntime(
 }
 
 function buildPlaceholderModelConfigs(pool: PoolProviderConfig): ProviderModelConfig[] {
-	return (["high", "low"] as const).map((tier) => {
-		const tierCfg = pool.pools[tier];
+	return configuredPools(pool).map(({ tierCfg }) => {
 		return {
 			id: tierCfg.id,
 			name: tierCfg.name,
@@ -155,7 +154,7 @@ export function createPoolRouterExtension(overrides: PoolRouterExtensionOverride
 			const last = runtime.engine.getLastRoute(resolved.config.virtualProviderName, resolved.tier);
 			const text = last
 				? `${last.virtualProvider}/${last.tierId} -> ${last.candidate.modelId}`
-				: `${resolved.config.virtualProviderName}/${resolved.config.pools[resolved.tier].id}`;
+				: `${resolved.config.virtualProviderName}/${currentModel.id}`;
 			ctx.ui.setStatus(STATUS_KEY, text);
 		};
 

@@ -4,6 +4,39 @@ import { assignModelPools, resolveEffectiveEffort } from "../src/tiering.ts";
 import { type DiscoveredModelHint, toPiEffort } from "../src/types.ts";
 import { catalogRow } from "./catalog-rows.ts";
 
+describe("translate pool", () => {
+	const yaml = (pools: string) => `
+providers:
+  gw:
+    baseUrl: https://gw.example/v1
+    apiKey: sk-1
+    discovery:
+      type: proxy
+    poolRouter:
+      provider: gw-auto
+      pools:
+${pools}
+`;
+	const discovered: DiscoveredModelHint[] = [{ id: "strong" }, { id: "weak" }, { id: "unscored-mt" }, { id: "embedder" }];
+	const catalog = [catalogRow("strong", { int: 60 }), catalogRow("weak", { int: 1 })];
+
+	test("holds every discovered model regardless of score, minus exclude", () => {
+		const pool = parseModelsYamlForPoolRouter(yaml("        translate: { exclude: [embedder] }")).pools[0]!;
+		const assigned = assignModelPools(pool, discovered, catalog);
+
+		expect(assigned.translate.map((c) => c.modelId)).toEqual(["strong", "unscored-mt", "weak"]);
+		expect(assigned.translate.map((c) => c.score)).toEqual([null, null, null]);
+		expect(assigned.high.map((c) => c.modelId)).toEqual(["strong"]);
+		expect(assigned.low).toEqual([]);
+	});
+
+	test("stays empty when the provider does not declare it", () => {
+		const pool = parseModelsYamlForPoolRouter(yaml("        high: {}")).pools[0]!;
+
+		expect(assignModelPools(pool, discovered, catalog).translate).toEqual([]);
+	});
+});
+
 describe("assignModelPools", () => {
 	const yaml = `
 providers:

@@ -4,17 +4,20 @@ import { CatalogMetricsIndex } from "@oh-my-pi/pi-catalog/identity/metrics";
 import { buildModelReferenceIndex, resolveModelReference } from "@oh-my-pi/pi-catalog/identity/reference";
 import { buildConcreteModel } from "./config.ts";
 import {
+	configuredPools,
 	type DiscoveredModelHint,
 	type EffortSetting,
 	type PoolProviderConfig,
 	type PoolTier,
 	type RankedModelCandidate,
+	type TierPoolConfig,
 	toPiEffort,
 } from "./types.ts";
 
 export interface AssignedPools {
 	readonly high: readonly RankedModelCandidate[];
 	readonly low: readonly RankedModelCandidate[];
+	readonly translate: readonly RankedModelCandidate[];
 	readonly unrankedIds: readonly string[];
 }
 
@@ -30,19 +33,22 @@ export function assignModelPools(
 	const highExclude = new Set(pool.pools.high.exclude);
 	const lowInclude = new Set(pool.pools.low.include);
 	const lowExclude = new Set(pool.pools.low.exclude);
+	const translateCfg = pool.pools.translate;
+	const translateExclude = new Set(translateCfg?.exclude);
 
 	const highList: Omit<RankedModelCandidate, "rankPosition">[] = [];
 	const lowList: Omit<RankedModelCandidate, "rankPosition">[] = [];
+	const translateList: Omit<RankedModelCandidate, "rankPosition">[] = [];
 	const unrankedIds: string[] = [];
 
 	const makeCandidate = (
 		hint: DiscoveredModelHint,
 		tier: PoolTier,
-		source: "ranked" | "manual",
+		tierCfg: TierPoolConfig,
+		source: RankedModelCandidate["source"],
 		score: number | null,
 		model: Model<Api>,
 	): Omit<RankedModelCandidate, "rankPosition"> => {
-		const tierCfg = pool.pools[tier];
 		const overrideEffort = tierCfg.effortOverrides[hint.id];
 		const configuredEffort = overrideEffort ?? tierCfg.defaultEffort;
 		return {
@@ -59,7 +65,7 @@ export function assignModelPools(
 	const hintById = new Map<string, DiscoveredModelHint>();
 	for (const hint of discovered) hintById.set(hint.id, hint);
 	if (!pool.discovery) {
-		for (const manualId of [...pool.pools.high.include, ...pool.pools.low.include]) {
+		for (const manualId of configuredPools(pool).flatMap(({ tierCfg }) => tierCfg.include)) {
 			if (!hintById.has(manualId)) {
 				hintById.set(manualId, { id: manualId });
 			}
@@ -79,15 +85,19 @@ export function assignModelPools(
 		);
 		const score = metrics.resolve({ ...model, identity: classifyModel(model.provider, model.id, { lenient: true }) })?.int;
 
+		if (translateCfg && !translateExclude.has(hint.id)) {
+			translateList.push(makeCandidate(hint, "translate", translateCfg, "all", null, model));
+		}
+
 		let placed = false;
 
 		if (highInclude.has(hint.id) && !highExclude.has(hint.id)) {
-			highList.push(makeCandidate(hint, "high", "manual", score ?? null, model));
+			highList.push(makeCandidate(hint, "high", pool.pools.high, "manual", score ?? null, model));
 			placed = true;
 		}
 
 		if (lowInclude.has(hint.id) && !lowExclude.has(hint.id)) {
-			lowList.push(makeCandidate(hint, "low", "manual", score ?? null, model));
+			lowList.push(makeCandidate(hint, "low", pool.pools.low, "manual", score ?? null, model));
 			placed = true;
 		}
 
@@ -100,14 +110,14 @@ export function assignModelPools(
 
 		if (score >= pool.pools.high.minScore) {
 			if (!highExclude.has(hint.id)) {
-				highList.push(makeCandidate(hint, "high", "ranked", score, model));
+				highList.push(makeCandidate(hint, "high", pool.pools.high, "ranked", score, model));
 			}
 			continue;
 		}
 
 		if (score >= pool.pools.low.minScore) {
 			if (!lowExclude.has(hint.id)) {
-				lowList.push(makeCandidate(hint, "low", "ranked", score, model));
+				lowList.push(makeCandidate(hint, "low", pool.pools.low, "ranked", score, model));
 			}
 		}
 	}
@@ -125,6 +135,7 @@ export function assignModelPools(
 	return {
 		high: sortAndNumber(highList),
 		low: sortAndNumber(lowList),
+		translate: sortAndNumber(translateList),
 		unrankedIds,
 	};
 }

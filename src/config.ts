@@ -239,7 +239,7 @@ function parseTierPool(tier: PoolTier, raw: unknown, virtualProviderName: string
 	const rec = isRecord(raw) ? raw : {};
 	const defaultId = tier;
 	const id = asString(rec.id) ?? defaultId;
-	const defaultMinScore = tier === "high" ? DEFAULT_HIGH_MIN_SCORE : DEFAULT_LOW_MIN_SCORE;
+	const defaultMinScore = tier === "high" ? DEFAULT_HIGH_MIN_SCORE : tier === "low" ? DEFAULT_LOW_MIN_SCORE : 0;
 	const defaultFastTrackMs = tier === "high" ? DEFAULT_HIGH_FAST_TRACK_MS : DEFAULT_LOW_FAST_TRACK_MS;
 	return {
 		id,
@@ -316,6 +316,7 @@ function parseSinglePoolProvider(
 		pools: {
 			high: parseTierPool("high", rawPools.high, effectiveVirtualName),
 			low: parseTierPool("low", rawPools.low, effectiveVirtualName),
+			translate: rawPools.translate === undefined ? undefined : parseTierPool("translate", rawPools.translate, effectiveVirtualName),
 		},
 		probe: {
 			timeoutMs: asPositiveNumber(rawProbe.timeoutMs) ?? DEFAULT_PROBE_TIMEOUT_MS,

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { type Api, type AssistantMessage, createAssistantMessageEventStream, type Model } from "@oh-my-pi/pi-ai";
-import { isFastTrackWinner, probeModelToolCall } from "../src/prober.ts";
+import { isFastTrackWinner, probeModel } from "../src/prober.ts";
 import type { RankedModelCandidate, TierPoolConfig } from "../src/types.ts";
 
 function makeModel(id: string): Model<Api> {
@@ -42,13 +42,13 @@ function emptyAssistantMessage(model: Model<Api>, overrides: Partial<AssistantMe
 	};
 }
 
-describe("probeModelToolCall", () => {
+describe("probeModel", () => {
 	test("passes on valid ping tool call and disables/minimizes reasoning effort", async () => {
 		const model = makeModel("fast-tool-model");
 		let capturedDisableReasoning: boolean | undefined;
 		let capturedToolNames: string[] = [];
 
-		const outcome = await probeModelToolCall(model, {
+		const outcome = await probeModel(model, "tool-call", {
 			timeoutMs: 1000,
 			apiKey: "sk-test",
 			streamFn: (_m, context, options) => {
@@ -80,7 +80,7 @@ describe("probeModelToolCall", () => {
 
 	test("returns no-tool-call when model responds only with text", async () => {
 		const model = makeModel("text-only-model");
-		const outcome = await probeModelToolCall(model, {
+		const outcome = await probeModel(model, "tool-call", {
 			timeoutMs: 1000,
 			streamFn: () => {
 				const stream = createAssistantMessageEventStream();
@@ -103,7 +103,7 @@ describe("probeModelToolCall", () => {
 		const model = makeModel("hanging-model");
 		let signalAborted = false;
 
-		const outcome = await probeModelToolCall(model, {
+		const outcome = await probeModel(model, "tool-call", {
 			timeoutMs: 60,
 			streamFn: (_m, _ctx, options) => {
 				const stream = createAssistantMessageEventStream();
@@ -123,7 +123,7 @@ describe("probeModelToolCall", () => {
 
 	test("returns error when stream emits error event", async () => {
 		const model = makeModel("broken-model");
-		const outcome = await probeModelToolCall(model, {
+		const outcome = await probeModel(model, "tool-call", {
 			timeoutMs: 1000,
 			streamFn: () => {
 				const stream = createAssistantMessageEventStream();

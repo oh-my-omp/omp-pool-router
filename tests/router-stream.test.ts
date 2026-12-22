@@ -266,3 +266,39 @@ describe("PoolRouterEngine + createPoolStreamSimple", () => {
 		store.close();
 	});
 });
+
+describe("translate pool routing", () => {
+	test("routes to a text-only model that fails the tool-call probe", async () => {
+		const store = createTempStore();
+		const pool = parseModelsYamlForPoolRouter(`${baseYaml.replace("      probe:", "        translate: {}\n      probe:")}`).pools[0]!;
+		const engine = new PoolRouterEngine({
+			pools: [pool],
+			store,
+			modelCatalog: () => testCatalog,
+			discoverModels: async () => [{ id: "text-only-mt" }],
+			streamFn: (model, context) => {
+				const stream = createAssistantMessageEventStream();
+				queueMicrotask(() => {
+					if (context.tools?.length) {
+						const error = { ...makeAssistant(model, "", "error"), errorMessage: "tool use is not supported" };
+						stream.push({ type: "error", reason: "error", error });
+						stream.end(error);
+						return;
+					}
+					const message = makeAssistant(model, "你好");
+					stream.push({ type: "done", reason: "stop", message });
+					stream.end(message);
+				});
+				return stream;
+			},
+		});
+
+		const result = await createPoolStreamSimple(engine)(makePlaceholderModel("acme", "translate"), {
+			messages: [{ role: "user", content: "hello", timestamp: Date.now() }],
+		}).result();
+
+		expect(result.model).toBe("text-only-mt");
+		expect(result.content).toEqual([{ type: "text", text: "你好" }]);
+		store.close();
+	});
+});
