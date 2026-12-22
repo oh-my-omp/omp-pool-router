@@ -255,14 +255,12 @@ export class PoolRouterEngine {
 			state.unrankedCount = assigned.unrankedIds.length;
 
 			const uniqueToProbe = new Map<string, { candidate: RankedModelCandidate; kind: ProbeKind; pools: PoolConfig[] }>();
-			const toolProbed = new Set<string>();
 			const now = Date.now();
 			for (const pool of Object.values(config.pools)) {
 				const kind = pool.probe;
 				for (const candidate of state.candidates.get(pool.key) ?? []) {
 					const banState = this.#store.getBlacklistState(config.virtualProviderName, candidate.modelId, now);
 					if (banState.kind === "blocked") continue;
-					if (kind === "tool-call") toolProbed.add(candidate.modelId);
 					const key = `${kind}:${candidate.modelId}`;
 					const existing = uniqueToProbe.get(key);
 					if (existing) {
@@ -275,6 +273,23 @@ export class PoolRouterEngine {
 
 			const apiKey = this.resolveApiKey(config);
 
+			const unsettled = new Map<string, { remaining: number; passed: boolean }>();
+			for (const { candidate } of uniqueToProbe.values()) {
+				const entry = unsettled.get(candidate.modelId);
+				if (entry) entry.remaining++;
+				else unsettled.set(candidate.modelId, { remaining: 1, passed: false });
+			}
+			const settle = (modelId: string, outcome: ProbeOutcome): void => {
+				const entry = unsettled.get(modelId);
+				if (!entry) return;
+				entry.remaining--;
+				const passed = outcome.status === "pass";
+				entry.passed ||= passed;
+				if (passed || (entry.remaining === 0 && !entry.passed)) {
+					this.#store.recordProbeResult(config.virtualProviderName, modelId, outcome, config.blacklist);
+				}
+			};
+
 			await Promise.allSettled(
 				[...uniqueToProbe.values()].map(async ({ candidate, kind, pools }) => {
 					const outcome = await probeModel(candidate.model, kind, {
@@ -283,9 +298,7 @@ export class PoolRouterEngine {
 						streamFn: this.#streamFn,
 					});
 					state.probeResults[kind].set(candidate.modelId, outcome);
-					if (kind === "tool-call" || !toolProbed.has(candidate.modelId)) {
-						this.#store.recordProbeResult(config.virtualProviderName, candidate.modelId, outcome, config.blacklist);
-					}
+					settle(candidate.modelId, outcome);
 
 					for (const pool of pools) {
 						const poolCandidate = state.candidates.get(pool.key)?.find((item) => item.modelId === candidate.modelId);

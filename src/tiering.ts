@@ -42,6 +42,8 @@ export function assignModelPools(
 	const scoredPools = configs
 		.flatMap((cfg) => (cfg.members.kind === "scored" ? [{ cfg, minScore: cfg.members.minScore }] : []))
 		.sort((a, b) => b.minScore - a.minScore);
+	const highFloor = pool.pools.high.members.kind === "scored" ? pool.pools.high.members.minScore : Number.POSITIVE_INFINITY;
+	const tiers = scoredPools.filter(({ cfg, minScore }) => cfg.key !== "low" || minScore < highFloor);
 
 	const lists = new Map<string, UnrankedCandidate[]>(configs.map((cfg) => [cfg.key, []]));
 	const unrankedIds: string[] = [];
@@ -96,7 +98,7 @@ export function assignModelPools(
 			continue;
 		}
 
-		const target = scoredPools.find(({ minScore }) => score >= minScore);
+		const target = tiers.find(({ minScore }) => score >= minScore);
 		if (target) place(target.cfg, "ranked", score);
 	}
 

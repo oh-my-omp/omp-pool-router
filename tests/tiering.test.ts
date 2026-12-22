@@ -39,6 +39,14 @@ ${pools}
 		expect(ids(assigned, "floor")).toEqual(["weak"]);
 	});
 
+	test("low never wins over high when its threshold is not below high's", () => {
+		const pool = parseModelsYamlForPoolRouter(yaml("        high: { minScore: 1 }")).pools[0]!;
+		const assigned = assignModelPools(pool, discovered, catalog);
+
+		expect(ids(assigned, "high")).toEqual(["strong", "weak"]);
+		expect(ids(assigned, "low")).toEqual([]);
+	});
+
 	test("warns on unknown members or probe values and on a duplicate pool id", () => {
 		const parsed = parseModelsYamlForPoolRouter(yaml("        odd: { members: some, probe: ping }\n        copy: { id: high }"));
 
