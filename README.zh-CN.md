@@ -45,9 +45,9 @@ providers:
           fastTrack:
             topN: 3
             maxLatencyMs: 1000
-        translate:
-          id: translate
-          exclude: []
+        everything:
+          members: all
+          probe: text
       probe:
         timeoutMs: 3000
       blacklist:
@@ -57,9 +57,14 @@ providers:
         cooldownHours: [6, 24, 72]
 ```
 
-## 翻译池
+## 声明模型池
 
-`pools.translate` 可选，声明后注册 `<provider>/translate`。渠道报告的每个模型都是候选，不看目录评分，也不要求有评分，只有 `exclude` 能剔除。模型对一条纯文本翻译请求返回文字即可用，所以不支持工具调用的模型也能入选。候选按错误率和延迟排序。用 `modelRoles.omp-thinking-translator: <provider>/translate` 把它绑定给思考翻译器。
+`high` 和 `low` 总是存在。`pools` 下任何其他键都会新增一个池，注册为 `<provider>/<id>`。每个池声明：
+
+- `members`：`scored`（默认）或 `all`。评分池按档位划分：模型进入它达到的最高 `minScore` 那一档，没有评分的模型不进任何一档。`all` 池收入渠道报告的全部模型，不看评分，只有 `exclude` 能剔除。
+- `probe`：`tool-call`（默认）或 `text`。`text` 池只要求模型对一条纯文本请求返回文字，所以不支持工具调用的模型也能入选。
+
+`all` 池的候选按错误率和延迟排序。
 
 ## 斜杠命令
 

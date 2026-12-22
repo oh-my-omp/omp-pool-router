@@ -7,7 +7,7 @@ import {
 	streamSimple,
 	type Tool,
 } from "@oh-my-pi/pi-ai";
-import { type ProbeKind, type ProbeOutcome, type RankedModelCandidate, type TierPoolConfig, toPiEffort } from "./types.ts";
+import { type PoolConfig, type ProbeKind, type ProbeOutcome, type RankedModelCandidate, toPiEffort } from "./types.ts";
 
 export type StreamSimpleFn = (model: Model<Api>, context: Context, options?: SimpleStreamOptions) => AssistantMessageEventStream;
 
@@ -29,7 +29,7 @@ const PING_TOOL: Tool = {
 
 function buildProbeContext(kind: ProbeKind): Context {
 	if (kind === "text") {
-		return { messages: [{ role: "user", content: "Translate into Chinese: hello", timestamp: Date.now() }] };
+		return { messages: [{ role: "user", content: "hello", timestamp: Date.now() }] };
 	}
 	return {
 		systemPrompt: ["Call the ping tool immediately with no explanation."],
@@ -130,15 +130,15 @@ export async function probeModel(model: Model<Api>, kind: ProbeKind, options: Pr
 	return outcome;
 }
 
-export function isFastTrackWinner(candidate: RankedModelCandidate, outcome: ProbeOutcome, tierCfg: TierPoolConfig): boolean {
+export function isFastTrackWinner(candidate: RankedModelCandidate, outcome: ProbeOutcome, poolCfg: PoolConfig): boolean {
 	if (outcome.status !== "pass") return false;
-	if (outcome.latencyMs > tierCfg.fastTrack.maxLatencyMs) return false;
+	if (outcome.latencyMs > poolCfg.fastTrack.maxLatencyMs) return false;
 	if (candidate.source === "all") return true;
-	if (tierCfg.fastTrack.minScore !== undefined) {
-		return candidate.score !== null && candidate.score >= tierCfg.fastTrack.minScore;
+	if (poolCfg.fastTrack.minScore !== undefined) {
+		return candidate.score !== null && candidate.score >= poolCfg.fastTrack.minScore;
 	}
-	if (tierCfg.fastTrack.topN !== undefined) {
-		return candidate.rankPosition <= tierCfg.fastTrack.topN;
+	if (poolCfg.fastTrack.topN !== undefined) {
+		return candidate.rankPosition <= poolCfg.fastTrack.topN;
 	}
 	return false;
 }

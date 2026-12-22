@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { type Api, type AssistantMessage, createAssistantMessageEventStream, type Model } from "@oh-my-pi/pi-ai";
 import { isFastTrackWinner, probeModel } from "../src/prober.ts";
-import type { RankedModelCandidate, TierPoolConfig } from "../src/types.ts";
+import type { PoolConfig, RankedModelCandidate } from "../src/types.ts";
 
 function makeModel(id: string): Model<Api> {
 	return {
@@ -144,10 +144,12 @@ describe("probeModel", () => {
 });
 
 describe("isFastTrackWinner", () => {
-	const tierCfg: TierPoolConfig = {
+	const poolCfg: PoolConfig = {
 		id: "high",
 		name: "high",
-		minScore: 30,
+		key: "high",
+		members: { kind: "scored", minScore: 30 },
+		probe: "tool-call",
 		include: [],
 		exclude: [],
 		effortOverrides: {},
@@ -159,7 +161,7 @@ describe("isFastTrackWinner", () => {
 	const topCandidate: RankedModelCandidate = {
 		modelId: "top",
 		model: makeModel("top"),
-		tier: "high",
+		poolKey: "high",
 		source: "ranked",
 		score: 55,
 		hasEffortOverride: false,
@@ -174,9 +176,9 @@ describe("isFastTrackWinner", () => {
 	};
 
 	test("accepts fast high-ranked pass and rejects slow or lower-ranked pass", () => {
-		expect(isFastTrackWinner(topCandidate, { status: "pass", latencyMs: 600, checkedAt: 1 }, tierCfg)).toBe(true);
-		expect(isFastTrackWinner(topCandidate, { status: "pass", latencyMs: 1500, checkedAt: 1 }, tierCfg)).toBe(false);
-		expect(isFastTrackWinner(midCandidate, { status: "pass", latencyMs: 400, checkedAt: 1 }, tierCfg)).toBe(false);
-		expect(isFastTrackWinner(topCandidate, { status: "timeout", latencyMs: 3000, checkedAt: 1 }, tierCfg)).toBe(false);
+		expect(isFastTrackWinner(topCandidate, { status: "pass", latencyMs: 600, checkedAt: 1 }, poolCfg)).toBe(true);
+		expect(isFastTrackWinner(topCandidate, { status: "pass", latencyMs: 1500, checkedAt: 1 }, poolCfg)).toBe(false);
+		expect(isFastTrackWinner(midCandidate, { status: "pass", latencyMs: 400, checkedAt: 1 }, poolCfg)).toBe(false);
+		expect(isFastTrackWinner(topCandidate, { status: "timeout", latencyMs: 3000, checkedAt: 1 }, poolCfg)).toBe(false);
 	});
 });

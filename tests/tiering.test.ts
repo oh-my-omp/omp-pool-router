@@ -4,7 +4,7 @@ import { assignModelPools, resolveEffectiveEffort } from "../src/tiering.ts";
 import { type DiscoveredModelHint, toPiEffort } from "../src/types.ts";
 import { catalogRow } from "./catalog-rows.ts";
 
-describe("translate pool", () => {
+describe("declared pools", () => {
 	const yaml = (pools: string) => `
 providers:
   gw:
@@ -17,23 +17,33 @@ providers:
       pools:
 ${pools}
 `;
-	const discovered: DiscoveredModelHint[] = [{ id: "strong" }, { id: "weak" }, { id: "unscored-mt" }, { id: "embedder" }];
+	const discovered: DiscoveredModelHint[] = [{ id: "strong" }, { id: "weak" }, { id: "unscored" }, { id: "skipped" }];
 	const catalog = [catalogRow("strong", { int: 60 }), catalogRow("weak", { int: 1 })];
+	const ids = (assigned: ReturnType<typeof assignModelPools>, key: string) => assigned.pools.get(key)?.map((c) => c.modelId);
 
-	test("holds every discovered model regardless of score, minus exclude", () => {
-		const pool = parseModelsYamlForPoolRouter(yaml("        translate: { exclude: [embedder] }")).pools[0]!;
+	test("a members=all pool holds every discovered model regardless of score, minus exclude", () => {
+		const pool = parseModelsYamlForPoolRouter(yaml("        everything: { members: all, exclude: [skipped] }")).pools[0]!;
 		const assigned = assignModelPools(pool, discovered, catalog);
 
-		expect(assigned.translate.map((c) => c.modelId)).toEqual(["strong", "unscored-mt", "weak"]);
-		expect(assigned.translate.map((c) => c.score)).toEqual([null, null, null]);
-		expect(assigned.high.map((c) => c.modelId)).toEqual(["strong"]);
-		expect(assigned.low).toEqual([]);
+		expect(ids(assigned, "everything")).toEqual(["strong", "unscored", "weak"]);
+		expect(assigned.pools.get("everything")?.map((c) => c.score)).toEqual([null, null, null]);
+		expect(ids(assigned, "high")).toEqual(["strong"]);
+		expect(ids(assigned, "low")).toEqual([]);
 	});
 
-	test("stays empty when the provider does not declare it", () => {
-		const pool = parseModelsYamlForPoolRouter(yaml("        high: {}")).pools[0]!;
+	test("an added scored pool is another tier: each model joins the highest threshold it meets", () => {
+		const pool = parseModelsYamlForPoolRouter(yaml("        floor: { minScore: 0 }")).pools[0]!;
+		const assigned = assignModelPools(pool, discovered, catalog);
 
-		expect(assignModelPools(pool, discovered, catalog).translate).toEqual([]);
+		expect(ids(assigned, "high")).toEqual(["strong"]);
+		expect(ids(assigned, "floor")).toEqual(["weak"]);
+	});
+
+	test("warns on unknown members or probe values and on a duplicate pool id", () => {
+		const parsed = parseModelsYamlForPoolRouter(yaml("        odd: { members: some, probe: ping }\n        copy: { id: high }"));
+
+		expect(parsed.warnings).toHaveLength(3);
+		expect(Object.keys(parsed.pools[0]!.pools)).toEqual(["high", "low", "odd"]);
 	});
 });
 
@@ -90,8 +100,8 @@ providers:
 
 	test("places ranked models strictly by threshold, ignores unranked/below-threshold, and honors manual include/exclude", () => {
 		const assigned = assignModelPools(pool, discovered, catalog);
-		const highIds = assigned.high.map((c) => c.modelId);
-		const lowIds = assigned.low.map((c) => c.modelId);
+		const highIds = assigned.pools.get("high")!.map((c) => c.modelId);
+		const lowIds = assigned.pools.get("low")!.map((c) => c.modelId);
 
 		expect(highIds).toEqual(["gpt-6.2-astra", "grok-4.7", "vip-unranked"]);
 		expect(lowIds).toEqual(["nemotron-3", "fast-custom"]);
@@ -101,37 +111,37 @@ providers:
 		expect(lowIds).not.toContain("whisper-large-v3");
 		expect(lowIds).not.toContain("tiny-weak");
 
-		const astra = assigned.high.find((c) => c.modelId === "gpt-6.2-astra")!;
+		const astra = assigned.pools.get("high")!.find((c) => c.modelId === "gpt-6.2-astra")!;
 		expect(astra.score).toBe(60.29);
 		expect(astra.configuredEffort).toBe("high");
 		expect(astra.hasEffortOverride).toBe(false);
 		expect(astra.rankPosition).toBe(1);
 
-		const grok = assigned.high.find((c) => c.modelId === "grok-4.7")!;
+		const grok = assigned.pools.get("high")!.find((c) => c.modelId === "grok-4.7")!;
 		expect(grok.configuredEffort).toBe("medium");
 		expect(grok.hasEffortOverride).toBe(true);
 
-		const vip = assigned.high.find((c) => c.modelId === "vip-unranked")!;
+		const vip = assigned.pools.get("high")!.find((c) => c.modelId === "vip-unranked")!;
 		expect(vip.source).toBe("manual");
 		expect(vip.score).toBeNull();
 
-		const nem = assigned.low.find((c) => c.modelId === "nemotron-3")!;
+		const nem = assigned.pools.get("low")!.find((c) => c.modelId === "nemotron-3")!;
 		expect(nem.configuredEffort).toBe("off");
 		expect(nem.hasEffortOverride).toBe(true);
 	});
 
 	test("keeps pools independent: no model appears in low just because high threshold is higher", () => {
 		const assigned = assignModelPools(pool, [{ id: "whisper-large-v3" }, { id: "tiny-weak" }], catalog);
-		expect(assigned.high).toHaveLength(0);
-		expect(assigned.low).toHaveLength(0);
+		expect(assigned.pools.get("high")!).toHaveLength(0);
+		expect(assigned.pools.get("low")!).toHaveLength(0);
 		expect(assigned.unrankedIds).toEqual(["whisper-large-v3"]);
 	});
 
 	test("scores a proxied pool id by the catalog model it names and takes that model's reasoning flag", () => {
 		const assigned = assignModelPools(pool, [{ id: "zai/GLM-5.3-Flash" }], catalog);
-		const [glm] = assigned.high;
+		const [glm] = assigned.pools.get("high")!;
 
-		expect(assigned.high.map((c) => c.modelId)).toEqual(["zai/GLM-5.3-Flash"]);
+		expect(assigned.pools.get("high")!.map((c) => c.modelId)).toEqual(["zai/GLM-5.3-Flash"]);
 		expect(glm?.score).toBe(40);
 		expect(glm?.model.reasoning).toBe(false);
 	});

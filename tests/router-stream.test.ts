@@ -267,15 +267,17 @@ describe("PoolRouterEngine + createPoolStreamSimple", () => {
 	});
 });
 
-describe("translate pool routing", () => {
+describe("text-probed pool routing", () => {
 	test("routes to a text-only model that fails the tool-call probe", async () => {
 		const store = createTempStore();
-		const pool = parseModelsYamlForPoolRouter(`${baseYaml.replace("      probe:", "        translate: {}\n      probe:")}`).pools[0]!;
+		const pool = parseModelsYamlForPoolRouter(
+			`${baseYaml.replace("      probe:", "        anything: { members: all, probe: text }\n      probe:")}`,
+		).pools[0]!;
 		const engine = new PoolRouterEngine({
 			pools: [pool],
 			store,
 			modelCatalog: () => testCatalog,
-			discoverModels: async () => [{ id: "text-only-mt" }],
+			discoverModels: async () => [{ id: "text-only" }],
 			streamFn: (model, context) => {
 				const stream = createAssistantMessageEventStream();
 				queueMicrotask(() => {
@@ -293,11 +295,11 @@ describe("translate pool routing", () => {
 			},
 		});
 
-		const result = await createPoolStreamSimple(engine)(makePlaceholderModel("acme", "translate"), {
+		const result = await createPoolStreamSimple(engine)(makePlaceholderModel("acme", "anything"), {
 			messages: [{ role: "user", content: "hello", timestamp: Date.now() }],
 		}).result();
 
-		expect(result.model).toBe("text-only-mt");
+		expect(result.model).toBe("text-only");
 		expect(result.content).toEqual([{ type: "text", text: "你好" }]);
 		store.close();
 	});

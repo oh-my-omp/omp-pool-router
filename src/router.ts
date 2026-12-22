@@ -4,17 +4,14 @@ import { discoverPoolModels } from "./discovery.ts";
 import { isFastTrackWinner, probeModel, type StreamSimpleFn } from "./prober.ts";
 import type { PoolStateStore } from "./state-store.ts";
 import { assignModelPools } from "./tiering.ts";
-import {
-	configuredPools,
-	type DiscoveredModelHint,
-	type ModelCatalogSource,
-	POOL_TIERS,
-	type PoolProviderConfig,
-	type PoolTier,
-	PROBE_KIND_BY_TIER,
-	type ProbeKind,
-	type ProbeOutcome,
-	type RankedModelCandidate,
+import type {
+	DiscoveredModelHint,
+	ModelCatalogSource,
+	PoolConfig,
+	PoolProviderConfig,
+	ProbeKind,
+	ProbeOutcome,
+	RankedModelCandidate,
 } from "./types.ts";
 
 interface Deferred {
@@ -32,8 +29,8 @@ function createDeferred(): Deferred {
 
 export interface RouteDecision {
 	readonly virtualProvider: string;
-	readonly tier: PoolTier;
-	readonly tierId: string;
+	readonly poolKey: string;
+	readonly poolId: string;
 	readonly candidate: RankedModelCandidate;
 	readonly sessionKey?: string;
 }
@@ -44,9 +41,9 @@ export interface ProviderProbeSnapshot {
 	readonly discoveredCount: number;
 	readonly unrankedCount: number;
 	readonly lastError: string | null;
-	readonly candidates: Readonly<Record<PoolTier, readonly RankedModelCandidate[]>>;
+	readonly candidates: ReadonlyMap<string, readonly RankedModelCandidate[]>;
 	readonly probeResults: Readonly<Record<ProbeKind, ReadonlyMap<string, ProbeOutcome>>>;
-	readonly fastTrackWinners: Readonly<Record<PoolTier, string | undefined>>;
+	readonly fastTrackWinners: ReadonlyMap<string, string>;
 }
 
 interface ProviderRuntimeState {
@@ -56,10 +53,10 @@ interface ProviderRuntimeState {
 	discoveredCount: number;
 	unrankedCount: number;
 	lastError: string | null;
-	candidates: Record<PoolTier, readonly RankedModelCandidate[]>;
+	candidates: ReadonlyMap<string, readonly RankedModelCandidate[]>;
 	probeResults: Record<ProbeKind, Map<string, ProbeOutcome>>;
-	fastTrackWinners: Record<PoolTier, string | undefined>;
-	tierReady: Record<PoolTier, Deferred>;
+	fastTrackWinners: Map<string, string>;
+	poolReady: Map<string, Deferred>;
 	allSettled: Deferred;
 	activeProbeRun: Promise<void> | null;
 }
@@ -94,20 +91,12 @@ function awaitAbortable(promise: Promise<void>, signal?: AbortSignal): Promise<v
 	});
 }
 
-function emptyCandidates(): Record<PoolTier, readonly RankedModelCandidate[]> {
-	return { high: [], low: [], translate: [] };
-}
-
 function emptyProbeResults(): Record<ProbeKind, Map<string, ProbeOutcome>> {
 	return { "tool-call": new Map(), text: new Map() };
 }
 
-function pendingTiers(): Record<PoolTier, Deferred> {
-	return { high: createDeferred(), low: createDeferred(), translate: createDeferred() };
-}
-
-function noWinners(): Record<PoolTier, string | undefined> {
-	return { high: undefined, low: undefined, translate: undefined };
+function pendingPools(config: PoolProviderConfig): Map<string, Deferred> {
+	return new Map(Object.keys(config.pools).map((key) => [key, createDeferred()]));
 }
 
 export class PoolRouterEngine {
@@ -145,10 +134,10 @@ export class PoolRouterEngine {
 			discoveredCount: 0,
 			unrankedCount: 0,
 			lastError: null,
-			candidates: emptyCandidates(),
+			candidates: new Map(),
 			probeResults: emptyProbeResults(),
-			fastTrackWinners: noWinners(),
-			tierReady: pendingTiers(),
+			fastTrackWinners: new Map(),
+			poolReady: pendingPools(config),
 			allSettled: createDeferred(),
 			activeProbeRun: null,
 		};
@@ -178,12 +167,12 @@ export class PoolRouterEngine {
 	}
 
 	notifyRoute(decision: RouteDecision): void {
-		this.#lastRouteByPool.set(`${decision.virtualProvider}/${decision.tier}`, decision);
+		this.#lastRouteByPool.set(`${decision.virtualProvider}/${decision.poolKey}`, decision);
 		for (const listener of this.#routeListeners) listener(decision);
 	}
 
-	getLastRoute(virtualProvider: string, tier: PoolTier): RouteDecision | undefined {
-		return this.#lastRouteByPool.get(`${virtualProvider}/${tier}`);
+	getLastRoute(virtualProvider: string, poolKey: string): RouteDecision | undefined {
+		return this.#lastRouteByPool.get(`${virtualProvider}/${poolKey}`);
 	}
 
 	getPools(): readonly PoolProviderConfig[] {
@@ -193,11 +182,11 @@ export class PoolRouterEngine {
 	resolvePlaceholder(
 		virtualProvider: string,
 		placeholderId: string,
-	): { readonly config: PoolProviderConfig; readonly tier: PoolTier } | undefined {
+	): { readonly config: PoolProviderConfig; readonly pool: PoolConfig } | undefined {
 		const state = this.#states.get(virtualProvider);
 		if (!state) return undefined;
-		const match = configuredPools(state.config).find(({ tierCfg }) => tierCfg.id === placeholderId);
-		return match ? { config: state.config, tier: match.tier } : undefined;
+		const pool = Object.values(state.config.pools).find((cfg) => cfg.id === placeholderId);
+		return pool ? { config: state.config, pool } : undefined;
 	}
 
 	resolveApiKey(config: PoolProviderConfig): string | undefined {
@@ -217,7 +206,7 @@ export class PoolRouterEngine {
 				"tool-call": new Map(state.probeResults["tool-call"]),
 				text: new Map(state.probeResults.text),
 			},
-			fastTrackWinners: { ...state.fastTrackWinners },
+			fastTrackWinners: new Map(state.fastTrackWinners),
 		}));
 	}
 
@@ -246,8 +235,8 @@ export class PoolRouterEngine {
 		state.probing = true;
 		state.lastError = null;
 		state.probeResults = emptyProbeResults();
-		state.fastTrackWinners = noWinners();
-		state.tierReady = pendingTiers();
+		state.fastTrackWinners = new Map();
+		state.poolReady = pendingPools(state.config);
 		state.allSettled = createDeferred();
 
 		const run = this.#executeProbeRun(state);
@@ -262,24 +251,24 @@ export class PoolRouterEngine {
 			state.discoveredCount = discovered.length;
 
 			const assigned = assignModelPools(config, discovered, catalog, this.#env);
-			state.candidates = { high: assigned.high, low: assigned.low, translate: assigned.translate };
+			state.candidates = assigned.pools;
 			state.unrankedCount = assigned.unrankedIds.length;
 
-			const uniqueToProbe = new Map<string, { candidate: RankedModelCandidate; kind: ProbeKind; tiers: PoolTier[] }>();
+			const uniqueToProbe = new Map<string, { candidate: RankedModelCandidate; kind: ProbeKind; pools: PoolConfig[] }>();
 			const toolProbed = new Set<string>();
 			const now = Date.now();
-			for (const tier of POOL_TIERS) {
-				const kind = PROBE_KIND_BY_TIER[tier];
-				for (const candidate of state.candidates[tier]) {
+			for (const pool of Object.values(config.pools)) {
+				const kind = pool.probe;
+				for (const candidate of state.candidates.get(pool.key) ?? []) {
 					const banState = this.#store.getBlacklistState(config.virtualProviderName, candidate.modelId, now);
 					if (banState.kind === "blocked") continue;
 					if (kind === "tool-call") toolProbed.add(candidate.modelId);
 					const key = `${kind}:${candidate.modelId}`;
 					const existing = uniqueToProbe.get(key);
 					if (existing) {
-						existing.tiers.push(tier);
+						existing.pools.push(pool);
 					} else {
-						uniqueToProbe.set(key, { candidate, kind, tiers: [tier] });
+						uniqueToProbe.set(key, { candidate, kind, pools: [pool] });
 					}
 				}
 			}
@@ -287,7 +276,7 @@ export class PoolRouterEngine {
 			const apiKey = this.resolveApiKey(config);
 
 			await Promise.allSettled(
-				[...uniqueToProbe.values()].map(async ({ candidate, kind, tiers }) => {
+				[...uniqueToProbe.values()].map(async ({ candidate, kind, pools }) => {
 					const outcome = await probeModel(candidate.model, kind, {
 						timeoutMs: config.probe.timeoutMs,
 						apiKey,
@@ -298,13 +287,12 @@ export class PoolRouterEngine {
 						this.#store.recordProbeResult(config.virtualProviderName, candidate.modelId, outcome, config.blacklist);
 					}
 
-					for (const tier of tiers) {
-						const tierCfg = config.pools[tier];
-						const tierCandidate = state.candidates[tier].find((item) => item.modelId === candidate.modelId);
-						if (!tierCandidate || !tierCfg) continue;
-						if (state.fastTrackWinners[tier] === undefined && isFastTrackWinner(tierCandidate, outcome, tierCfg)) {
-							state.fastTrackWinners[tier] = tierCandidate.modelId;
-							state.tierReady[tier].resolve();
+					for (const pool of pools) {
+						const poolCandidate = state.candidates.get(pool.key)?.find((item) => item.modelId === candidate.modelId);
+						if (!poolCandidate) continue;
+						if (!state.fastTrackWinners.has(pool.key) && isFastTrackWinner(poolCandidate, outcome, pool)) {
+							state.fastTrackWinners.set(pool.key, poolCandidate.modelId);
+							state.poolReady.get(pool.key)?.resolve();
 						}
 					}
 				}),
@@ -317,19 +305,19 @@ export class PoolRouterEngine {
 			});
 		} finally {
 			state.probing = false;
-			for (const tier of POOL_TIERS) state.tierReady[tier].resolve();
+			for (const ready of state.poolReady.values()) ready.resolve();
 			state.allSettled.resolve();
 		}
 	}
 
-	recordSticky(virtualProvider: string, tier: PoolTier, sessionKey: string | undefined, modelId: string): void {
+	recordSticky(virtualProvider: string, poolKey: string, sessionKey: string | undefined, modelId: string): void {
 		if (!sessionKey) return;
-		this.#stickyBySession.set(`${virtualProvider}|${tier}|${sessionKey}`, modelId);
+		this.#stickyBySession.set(`${virtualProvider}|${poolKey}|${sessionKey}`, modelId);
 	}
 
-	clearSticky(virtualProvider: string, tier: PoolTier, sessionKey: string | undefined, modelId?: string): void {
+	clearSticky(virtualProvider: string, poolKey: string, sessionKey: string | undefined, modelId?: string): void {
 		if (!sessionKey) return;
-		const key = `${virtualProvider}|${tier}|${sessionKey}`;
+		const key = `${virtualProvider}|${poolKey}|${sessionKey}`;
 		if (modelId === undefined || this.#stickyBySession.get(key) === modelId) {
 			this.#stickyBySession.delete(key);
 		}
@@ -337,7 +325,7 @@ export class PoolRouterEngine {
 
 	async waitAndGetOrderedCandidates(
 		virtualProvider: string,
-		tier: PoolTier,
+		poolKey: string,
 		options: {
 			readonly sessionKey?: string;
 			readonly requiresImage?: boolean;
@@ -353,12 +341,18 @@ export class PoolRouterEngine {
 			this.#launchProbeRun(state);
 		}
 
-		await awaitAbortable(state.tierReady[tier].promise, options.signal);
+		const pool = state.config.pools[poolKey];
+		const ready = state.poolReady.get(poolKey);
+		if (!pool || !ready) {
+			throw new Error(`Pool "${virtualProvider}/${poolKey}" is not registered`);
+		}
+
+		await awaitAbortable(ready.promise, options.signal);
 
 		const now = Date.now();
-		const tierCandidates = state.candidates[tier];
-		const probeResults = state.probeResults[PROBE_KIND_BY_TIER[tier]];
-		const passing = tierCandidates.filter((candidate) => {
+		const poolCandidates = state.candidates.get(poolKey) ?? [];
+		const probeResults = state.probeResults[pool.probe];
+		const passing = poolCandidates.filter((candidate) => {
 			if (options.excludeModelIds?.has(candidate.modelId)) return false;
 			const outcome = probeResults.get(candidate.modelId);
 			if (outcome?.status !== "pass") return false;
@@ -367,11 +361,11 @@ export class PoolRouterEngine {
 		});
 
 		if (passing.length === 0) {
-			const total = tierCandidates.length;
+			const total = poolCandidates.length;
 			let timedOut = 0;
 			let failed = 0;
 			let blacklisted = 0;
-			for (const candidate of tierCandidates) {
+			for (const candidate of poolCandidates) {
 				if (this.#store.getBlacklistState(virtualProvider, candidate.modelId, now).kind === "blocked") {
 					blacklisted++;
 					continue;
@@ -380,10 +374,9 @@ export class PoolRouterEngine {
 				if (outcome?.status === "timeout") timedOut++;
 				else if (outcome && outcome.status !== "pass") failed++;
 			}
-			const tierId = state.config.pools[tier]?.id ?? tier;
 			const extra = state.lastError ? ` (discovery/probe error: ${state.lastError})` : "";
 			throw new Error(
-				`Pool "${virtualProvider}/${tierId}" has no available models (candidates: ${total}, timed out: ${timedOut}, probe failed: ${failed}, blacklisted: ${blacklisted})${extra}`,
+				`Pool "${virtualProvider}/${pool.id}" has no available models (candidates: ${total}, timed out: ${timedOut}, probe failed: ${failed}, blacklisted: ${blacklisted})${extra}`,
 			);
 		}
 
@@ -392,9 +385,9 @@ export class PoolRouterEngine {
 				? passing.filter((c) => c.model.input.includes("image"))
 				: passing;
 
-		const stickyKey = options.sessionKey ? `${virtualProvider}|${tier}|${options.sessionKey}` : undefined;
+		const stickyKey = options.sessionKey ? `${virtualProvider}|${poolKey}|${options.sessionKey}` : undefined;
 		const stickyModelId = stickyKey ? this.#stickyBySession.get(stickyKey) : undefined;
-		const fastTrackId = state.fastTrackWinners[tier];
+		const fastTrackId = state.fastTrackWinners.get(poolKey);
 
 		const weightedScore = (candidate: RankedModelCandidate): number => {
 			const baseRankScore = candidate.score ?? 0;

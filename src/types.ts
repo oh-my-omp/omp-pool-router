@@ -1,16 +1,10 @@
 import type { Api, Effort, Model } from "@oh-my-pi/pi-ai";
 
-export const POOL_TIERS = ["high", "low", "translate"] as const;
-
-export type PoolTier = (typeof POOL_TIERS)[number];
+export type DefaultPoolKey = "high" | "low";
 
 export type ProbeKind = "tool-call" | "text";
 
-export const PROBE_KIND_BY_TIER: Readonly<Record<PoolTier, ProbeKind>> = {
-	high: "tool-call",
-	low: "tool-call",
-	translate: "text",
-};
+export type PoolMembers = { readonly kind: "scored"; readonly minScore: number } | { readonly kind: "all" };
 
 export type EffortName = `${Effort}`;
 
@@ -70,10 +64,12 @@ export interface FastTrackConfig {
 	readonly maxLatencyMs: number;
 }
 
-export interface TierPoolConfig {
+export interface PoolConfig {
+	readonly key: string;
 	readonly id: string;
 	readonly name: string;
-	readonly minScore: number;
+	readonly members: PoolMembers;
+	readonly probe: ProbeKind;
 	readonly defaultEffort?: EffortSetting;
 	readonly include: readonly string[];
 	readonly exclude: readonly string[];
@@ -113,11 +109,7 @@ export interface PoolProviderConfig {
 	readonly models: readonly StaticModelConfig[];
 	readonly modelOverrides: Readonly<Record<string, ModelOverrideConfig>>;
 	readonly modelRules: readonly ModelRuleConfig[];
-	readonly pools: {
-		readonly high: TierPoolConfig;
-		readonly low: TierPoolConfig;
-		readonly translate?: TierPoolConfig;
-	};
+	readonly pools: Readonly<Record<DefaultPoolKey, PoolConfig> & Record<string, PoolConfig>>;
 	readonly probe: ProbeConfig;
 	readonly blacklist: BlacklistConfig;
 }
@@ -141,7 +133,7 @@ export interface DiscoveredModelHint {
 export interface RankedModelCandidate {
 	readonly modelId: string;
 	readonly model: Model<Api>;
-	readonly tier: PoolTier;
+	readonly poolKey: string;
 	readonly source: "ranked" | "manual" | "all";
 	readonly score: number | null;
 	readonly configuredEffort?: EffortSetting;
@@ -188,10 +180,3 @@ export type BlacklistState =
 	| { readonly kind: "active" }
 	| { readonly kind: "blocked"; readonly entry: BlacklistEntry }
 	| { readonly kind: "half-open"; readonly entry: BlacklistEntry };
-
-export function configuredPools(config: PoolProviderConfig): readonly { readonly tier: PoolTier; readonly tierCfg: TierPoolConfig }[] {
-	return POOL_TIERS.flatMap((tier) => {
-		const tierCfg = config.pools[tier];
-		return tierCfg ? [{ tier, tierCfg }] : [];
-	});
-}

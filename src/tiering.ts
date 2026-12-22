@@ -4,21 +4,29 @@ import { CatalogMetricsIndex } from "@oh-my-pi/pi-catalog/identity/metrics";
 import { buildModelReferenceIndex, resolveModelReference } from "@oh-my-pi/pi-catalog/identity/reference";
 import { buildConcreteModel } from "./config.ts";
 import {
-	configuredPools,
 	type DiscoveredModelHint,
 	type EffortSetting,
+	type PoolConfig,
 	type PoolProviderConfig,
-	type PoolTier,
 	type RankedModelCandidate,
-	type TierPoolConfig,
 	toPiEffort,
 } from "./types.ts";
 
 export interface AssignedPools {
-	readonly high: readonly RankedModelCandidate[];
-	readonly low: readonly RankedModelCandidate[];
-	readonly translate: readonly RankedModelCandidate[];
+	readonly pools: ReadonlyMap<string, readonly RankedModelCandidate[]>;
 	readonly unrankedIds: readonly string[];
+}
+
+type UnrankedCandidate = Omit<RankedModelCandidate, "rankPosition">;
+
+function sortAndNumber(items: readonly UnrankedCandidate[]): RankedModelCandidate[] {
+	const sorted = [...items].sort((a, b) => {
+		if (a.score !== null && b.score !== null && a.score !== b.score) return b.score - a.score;
+		if (a.score !== null && b.score === null) return -1;
+		if (a.score === null && b.score !== null) return 1;
+		return a.modelId.localeCompare(b.modelId);
+	});
+	return sorted.map((item, idx) => ({ ...item, rankPosition: idx + 1 }));
 }
 
 export function assignModelPools(
@@ -29,43 +37,19 @@ export function assignModelPools(
 ): AssignedPools {
 	const references = buildModelReferenceIndex(catalog);
 	const metrics = new CatalogMetricsIndex(catalog);
-	const highInclude = new Set(pool.pools.high.include);
-	const highExclude = new Set(pool.pools.high.exclude);
-	const lowInclude = new Set(pool.pools.low.include);
-	const lowExclude = new Set(pool.pools.low.exclude);
-	const translateCfg = pool.pools.translate;
-	const translateExclude = new Set(translateCfg?.exclude);
+	const configs = Object.values(pool.pools);
+	const openPools = configs.filter((cfg) => cfg.members.kind === "all");
+	const scoredPools = configs
+		.flatMap((cfg) => (cfg.members.kind === "scored" ? [{ cfg, minScore: cfg.members.minScore }] : []))
+		.sort((a, b) => b.minScore - a.minScore);
 
-	const highList: Omit<RankedModelCandidate, "rankPosition">[] = [];
-	const lowList: Omit<RankedModelCandidate, "rankPosition">[] = [];
-	const translateList: Omit<RankedModelCandidate, "rankPosition">[] = [];
+	const lists = new Map<string, UnrankedCandidate[]>(configs.map((cfg) => [cfg.key, []]));
 	const unrankedIds: string[] = [];
-
-	const makeCandidate = (
-		hint: DiscoveredModelHint,
-		tier: PoolTier,
-		tierCfg: TierPoolConfig,
-		source: RankedModelCandidate["source"],
-		score: number | null,
-		model: Model<Api>,
-	): Omit<RankedModelCandidate, "rankPosition"> => {
-		const overrideEffort = tierCfg.effortOverrides[hint.id];
-		const configuredEffort = overrideEffort ?? tierCfg.defaultEffort;
-		return {
-			modelId: hint.id,
-			model,
-			tier,
-			source,
-			score,
-			configuredEffort,
-			hasEffortOverride: overrideEffort !== undefined,
-		};
-	};
 
 	const hintById = new Map<string, DiscoveredModelHint>();
 	for (const hint of discovered) hintById.set(hint.id, hint);
 	if (!pool.discovery) {
-		for (const manualId of configuredPools(pool).flatMap(({ tierCfg }) => tierCfg.include)) {
+		for (const manualId of configs.flatMap((cfg) => cfg.include)) {
 			if (!hintById.has(manualId)) {
 				hintById.set(manualId, { id: manualId });
 			}
@@ -85,57 +69,39 @@ export function assignModelPools(
 		);
 		const score = metrics.resolve({ ...model, identity: classifyModel(model.provider, model.id, { lenient: true }) })?.int;
 
-		if (translateCfg && !translateExclude.has(hint.id)) {
-			translateList.push(makeCandidate(hint, "translate", translateCfg, "all", null, model));
+		const place = (cfg: PoolConfig, source: RankedModelCandidate["source"], shownScore: number | null): void => {
+			if (cfg.exclude.includes(hint.id)) return;
+			const overrideEffort = cfg.effortOverrides[hint.id];
+			lists.get(cfg.key)?.push({
+				modelId: hint.id,
+				model,
+				poolKey: cfg.key,
+				source,
+				score: shownScore,
+				configuredEffort: overrideEffort ?? cfg.defaultEffort,
+				hasEffortOverride: overrideEffort !== undefined,
+			});
+		};
+
+		for (const cfg of openPools) place(cfg, "all", null);
+
+		const manual = scoredPools.filter(({ cfg }) => cfg.include.includes(hint.id) && !cfg.exclude.includes(hint.id));
+		if (manual.length > 0) {
+			for (const { cfg } of manual) place(cfg, "manual", score ?? null);
+			continue;
 		}
-
-		let placed = false;
-
-		if (highInclude.has(hint.id) && !highExclude.has(hint.id)) {
-			highList.push(makeCandidate(hint, "high", pool.pools.high, "manual", score ?? null, model));
-			placed = true;
-		}
-
-		if (lowInclude.has(hint.id) && !lowExclude.has(hint.id)) {
-			lowList.push(makeCandidate(hint, "low", pool.pools.low, "manual", score ?? null, model));
-			placed = true;
-		}
-
-		if (placed) continue;
 
 		if (score === undefined) {
 			unrankedIds.push(hint.id);
 			continue;
 		}
 
-		if (score >= pool.pools.high.minScore) {
-			if (!highExclude.has(hint.id)) {
-				highList.push(makeCandidate(hint, "high", pool.pools.high, "ranked", score, model));
-			}
-			continue;
-		}
-
-		if (score >= pool.pools.low.minScore) {
-			if (!lowExclude.has(hint.id)) {
-				lowList.push(makeCandidate(hint, "low", pool.pools.low, "ranked", score, model));
-			}
-		}
+		const target = scoredPools.find(({ minScore }) => score >= minScore);
+		if (target) place(target.cfg, "ranked", score);
 	}
 
-	const sortAndNumber = (items: Omit<RankedModelCandidate, "rankPosition">[]): RankedModelCandidate[] => {
-		const sorted = [...items].sort((a, b) => {
-			if (a.score !== null && b.score !== null && a.score !== b.score) return b.score - a.score;
-			if (a.score !== null && b.score === null) return -1;
-			if (a.score === null && b.score !== null) return 1;
-			return a.modelId.localeCompare(b.modelId);
-		});
-		return sorted.map((item, idx) => ({ ...item, rankPosition: idx + 1 }));
-	};
-
 	return {
-		high: sortAndNumber(highList),
-		low: sortAndNumber(lowList),
-		translate: sortAndNumber(translateList),
+		pools: new Map([...lists].map(([key, items]) => [key, sortAndNumber(items)])),
 		unrankedIds,
 	};
 }

@@ -4,7 +4,7 @@
 
 ### Added
 
-- An optional `translate` pool that holds every model the provider reports, without catalog scoring, and accepts models that answer with text instead of requiring a tool call.
+- Any number of pools beyond `high` and `low`: each declares its members (`scored` by `minScore`, or `all` discovered models) and its probe (`tool-call` or `text`).
 
 ## [0.3.1] - 2026-12-15
 
