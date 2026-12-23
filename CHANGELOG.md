@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-23
+
 ### Added
 
 - Any number of pools beyond `high` and `low`: each declares its members (`scored` by `minScore`, or `all` discovered models) and its probe (`tool-call` or `text`).
