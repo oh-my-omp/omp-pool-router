@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Updated the shared copy of `host-stub.ts` to oh-my-omp/shared@ab50c24.
+
 ## [0.4.0] - 2026-12-23
 
 ### Added
