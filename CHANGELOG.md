@@ -6,6 +6,10 @@
 
 - Updated the shared copy of `host-stub.ts` to oh-my-omp/shared@c96d107.
 
+### Fixed
+
+- Pool sources declared with `auth: none` (Ollama, llama.cpp and other keyless local endpoints) are probed and routed, instead of failing before any request is sent. No `Authorization` header is added for them on OpenAI-compatible endpoints.
+
 ## [0.4.1] - 2026-12-25
 
 ### Changed

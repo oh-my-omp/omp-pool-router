@@ -1,4 +1,4 @@
-import type { Api, Model } from "@oh-my-pi/pi-ai";
+import { type Api, type Model, NO_AUTH_SENTINEL } from "@oh-my-pi/pi-ai";
 import { resolveConfigValue } from "./config.ts";
 import { discoverPoolModels } from "./discovery.ts";
 import { isFastTrackWinner, probeModel, type StreamSimpleFn } from "./prober.ts";
@@ -190,7 +190,7 @@ export class PoolRouterEngine {
 	}
 
 	resolveApiKey(config: PoolProviderConfig): string | undefined {
-		if (config.auth === "none") return undefined;
+		if (config.auth === "none") return NO_AUTH_SENTINEL;
 		return resolveConfigValue(config.apiKey, this.#env);
 	}
 
