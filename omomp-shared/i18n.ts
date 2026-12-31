@@ -25,9 +25,6 @@ export function language(): Language {
 	return languageFrom(process.env);
 }
 
-/**
- * The language is read at each call, so text built once at import keeps the language of that moment.
- */
 export function tr(en: string, zh: string): string {
 	return language() === "zh" ? zh : en;
 }
