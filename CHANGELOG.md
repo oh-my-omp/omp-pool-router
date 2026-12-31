@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Updated the shared copy of `i18n.ts` to oh-my-omp/shared@b7108ca.
+
 ## [0.4.2] - 2026-12-31
 
 ### Changed
